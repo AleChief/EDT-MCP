@@ -14,7 +14,7 @@ on:
   pull_request:
     branches: [master]
   push:
-    branches: [master]
+    branches: [master, "ci/**"]
   workflow_dispatch: {}
 
 permissions:
