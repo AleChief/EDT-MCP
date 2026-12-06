@@ -65,6 +65,7 @@ Fixture inventory used (TestConfiguration, English Names): the project itself
 NON-project name to prove the "Project not found" branch echoes the bad value.
 """
 
+import os
 import re
 
 from harness import (
@@ -121,6 +122,9 @@ def test_translate_succeeds_or_reports_languagetool_unavailable():
         # LanguageTool absent: the sentinel must name LanguageTool and tell the
         # user how to fix it (install). A blank/generic error fails this branch.
         err = r.error_text()
+        if os.environ.get("E2E_EXPECT_LANGUAGETOOL"):
+            raise E2EAssertion("this run installs LanguageTool (E2E_EXPECT_LANGUAGETOOL), so the "
+                               "not-available sentinel means it did not load: %r" % err[:300])
         assert_error_quality(err, names=["LanguageTool"], suggests=["Install"],
                              ctx="LanguageTool-unavailable sentinel is clear and actionable")
     elif r.is_error:

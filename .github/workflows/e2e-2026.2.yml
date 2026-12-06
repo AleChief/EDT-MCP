@@ -32,3 +32,16 @@ jobs:
     uses: ./.github/workflows/e2e-tests.yml
     with:
       edt: "2026.2"
+
+  # The same suite on an EDT with 1C:LanguageTool installed: the translation tools then reach
+  # LanguageTool's own code, and the log ratchet checks what its refusals leave in the EDT log. The
+  # leg above stays as is: it is the run without LanguageTool. The repository URL is pinned to the
+  # LanguageTool release (no moving channel), so it moves with each release; the IUs are the feature
+  # set of a desktop LanguageTool 1.11 install.
+  e2e-languagetool:
+    uses: ./.github/workflows/e2e-tests.yml
+    with:
+      edt: "2026.2"
+      variant: "languagetool"
+      extra-p2: "https://edt.1c.ru/downloads/releases/plugins/language-tool/edt-2026.2/1.11.0/repo/"
+      extra-ius: "com.e1c.langtool.v8.dt.feature.feature.group,com.e1c.langtool.feature.feature.group,com.e1c.langtool.v8.dt.thirdparty.feature.feature.group,com.e1c.langtool.license.feature.group,com.e1c.langtool.google.feature.feature.group,com.e1c.langtool.microsoft.feature.feature.group,com.e1c.langtool.yandex.feature.feature.group"

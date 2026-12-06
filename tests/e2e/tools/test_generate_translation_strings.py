@@ -58,6 +58,7 @@ Fixture inventory used (TestConfiguration, English Names): the project itself
 configured.
 """
 
+import os
 import re
 
 from harness import (
@@ -117,6 +118,9 @@ def test_generate_returns_success_doc_or_clear_unavailable_sentinel():
     if _is_unavailable_sentinel(r):
         # LanguageTool absent: the sentinel must name LanguageTool and be actionable.
         err = r.error_text()
+        if os.environ.get("E2E_EXPECT_LANGUAGETOOL"):
+            raise E2EAssertion("this run installs LanguageTool (E2E_EXPECT_LANGUAGETOOL), so the "
+                               "not-available sentinel means it did not load: %r" % err[:300])
         assert_error_quality(
             err, names=["LanguageTool"], suggests=["Install"],
             ctx="LanguageTool-unavailable sentinel must be clear + actionable")
