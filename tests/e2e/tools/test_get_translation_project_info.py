@@ -43,6 +43,7 @@ Fixture inventory used (TestConfiguration, English Names): the project itself
 (projectName "TestConfiguration"); the fixture itself attaches no dictionary storage.
 """
 
+import os
 import re
 
 from harness import (
@@ -90,7 +91,7 @@ def test_renders_structured_info_or_clear_unavailable_sentinel():
     get_translation_project_info wraps LanguageTool's IProjectInformationApi.
     - WITH LanguageTool installed: returns the structured MARKDOWN info document
       (FrontMatter tool/project tags + the two fixed section headings).
-    - WITHOUT LanguageTool (CI's EDT): Activator.getProjectInformationApi() is null
+    - WITHOUT LanguageTool (the standard E2E 2026.2 workflow): Activator.getProjectInformationApi() is null
       and the tool returns a CLEAR, ACTIONABLE error: "LanguageTool ... is not
       available. Install LanguageTool in EDT." Both are correct behavior.
 
@@ -102,6 +103,9 @@ def test_renders_structured_info_or_clear_unavailable_sentinel():
     if r.is_error:
         # LanguageTool absent: the sentinel must name LanguageTool and be actionable.
         err = r.error_text()
+        if os.environ.get("E2E_EXPECT_LANGUAGETOOL"):
+            raise E2EAssertion("this run installs LanguageTool (E2E_EXPECT_LANGUAGETOOL), so the "
+                               "not-available sentinel means it did not load: %r" % err[:300])
         assert_error_quality(err, names=["LanguageTool"], suggests=["Install"],
                              ctx="LanguageTool-unavailable sentinel is clear and actionable")
     else:
@@ -119,6 +123,13 @@ def test_renders_structured_info_or_clear_unavailable_sentinel():
         # everywhere: each count in the FrontMatter is the length of the list its section renders.
         _assert_count_matches_section(r.text, "storagesCount", "Storages")
         _assert_count_matches_section(r.text, "providersCount", "Translation providers")
+        if os.environ.get("E2E_EXPECT_LANGUAGETOOL"):
+            # The LanguageTool workflow installs LanguageTool 1.11, whose built-in storages the guide names;
+            # a release that lists others must update the guide.
+            for storage in ("context:interface", "context:model", "dictionary:common",
+                            "dictionary:common-camelcase", "dictionary:common-interface"):
+                assert_contains(r.text, "- `%s`" % storage,
+                                "LanguageTool 1.11 lists its built-in storage %s (named in the guide)" % storage)
 
     assert_no_diff("a read tool must not touch the project on disk")
 

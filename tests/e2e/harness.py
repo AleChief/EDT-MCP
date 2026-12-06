@@ -3610,6 +3610,19 @@ def assert_error_quality(err, names=None, suggests=None, ctx=""):
             _fail("error must be actionable / mention %r [%s]: %s" % (s, ctx, e[:300]))
 
 
+def languagetool_unavailable_sentinel(r):
+    """The server's own "LanguageTool I...Api is not available. Install ..." answer, not a relayed
+    LanguageTool error that happens to contain the phrase."""
+    return r.is_error and r.error_text().startswith("LanguageTool ") and "is not available" in r.error_text()
+
+
+def languagetool_installed(project):
+    """get_translation_project_info, a LanguageTool API, answers with its info document. Any other answer
+    (the sentinel, a missing project, a transport error) counts as not installed: fail closed."""
+    info = call("get_translation_project_info", {"projectName": project})
+    return not info.is_error and "tool: get_translation_project_info" in info.text
+
+
 def poll_diff_contains(substr, timeout=10, ctx=""):
     """For tools whose on-disk flush may be async: poll until the change appears (no blind sleep)."""
     deadline = time.time() + timeout

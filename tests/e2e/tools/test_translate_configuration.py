@@ -37,8 +37,8 @@ test below isolates exactly ONE bad field):
   8. happy: synchronizeProject(...) -> waitForDerivedData -> FrontMatter status: success
 
 ENVIRONMENT DEPENDENCY (documented, not a bug — mirrors get_translation_project_info):
-  This action REQUIRES EDT with LanguageTool installed. In THIS EDT LanguageTool
-  is NOT installed, so Activator.getSynchronizeProjectApi() returns null and the
+  This action REQUIRES EDT with LanguageTool installed. Without it (the standard
+  E2E 2026.2 workflow) Activator.getSynchronizeProjectApi() returns null and the
   happy call returns the clear, actionable "not available" sentinel (guard #7).
   The happy-path test is therefore ENV-ROBUST: it supplies a fully valid call
   (real open project + a real target language) and accepts EITHER
@@ -65,6 +65,7 @@ Fixture inventory used (TestConfiguration, English Names): the project itself
 NON-project name to prove the "Project not found" branch echoes the bad value.
 """
 
+import os
 import re
 
 from harness import (
@@ -77,20 +78,10 @@ from harness import (
     assert_no_diff,
     e2e_test,
     PROJECT,
+    languagetool_installed,
+    languagetool_unavailable_sentinel,
 )
 
-
-def _is_unavailable_sentinel(r):
-    """The server's own sentinel ("LanguageTool I...Api is not available. Install ..."), not a
-    relayed LanguageTool error that happens to contain the phrase."""
-    return r.is_error and r.error_text().startswith("LanguageTool ") and "is not available" in r.error_text()
-
-
-def _languagetool_installed():
-    """get_translation_project_info, another LanguageTool API, answers with its info document. Any other
-    answer (the sentinel, a missing project, a transport error) counts as not installed: fail closed."""
-    info = call("get_translation_project_info", {"projectName": PROJECT})
-    return not info.is_error and "tool: get_translation_project_info" in info.text
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -104,7 +95,7 @@ def test_translate_succeeds_or_reports_languagetool_unavailable():
       - WITH LanguageTool installed: synchronizeProject runs and the tool returns
         the FrontMatter success document (tool/project/targetLanguages tags +
         status: success + the "completed" line).
-      - WITHOUT LanguageTool (CI's EDT): getSynchronizeProjectApi() is null and the
+      - WITHOUT LanguageTool (the standard E2E 2026.2 workflow): getSynchronizeProjectApi() is null and the
         tool returns the CLEAR, ACTIONABLE "LanguageTool ... is not available.
         Install LanguageTool in EDT." sentinel.
       - WITH LanguageTool installed, refusing the fixture by its own check ("Project
@@ -117,10 +108,13 @@ def test_translate_succeeds_or_reports_languagetool_unavailable():
         "projectName": PROJECT,
         "targetLanguages": ["en"],
     })
-    if _is_unavailable_sentinel(r):
+    if languagetool_unavailable_sentinel(r):
         # LanguageTool absent: the sentinel must name LanguageTool and tell the
         # user how to fix it (install). A blank/generic error fails this branch.
         err = r.error_text()
+        if os.environ.get("E2E_EXPECT_LANGUAGETOOL"):
+            raise E2EAssertion("this run installs LanguageTool (E2E_EXPECT_LANGUAGETOOL), so the "
+                               "not-available sentinel means it did not load: %r" % err[:300])
         assert_error_quality(err, names=["LanguageTool"], suggests=["Install"],
                              ctx="LanguageTool-unavailable sentinel is clear and actionable")
     elif r.is_error:
@@ -141,8 +135,8 @@ def test_translate_succeeds_or_reports_languagetool_unavailable():
                                % err[:300])
         if "ISynchronizeProjectApi is not available" in err:
             raise E2EAssertion("the not-available sentinel must be returned as is, not wrapped: %r" % err[:300])
-        # Without LanguageTool (CI) only the sentinel is right; an action-prefixed error there is a regression.
-        if not _languagetool_installed():
+        # Without LanguageTool only the sentinel is right; an action-prefixed error there is a regression.
+        if not languagetool_installed(PROJECT):
             raise E2EAssertion("get_translation_project_info does not answer with its info, so LanguageTool is "
                                "not usable here and this call must return the not-available sentinel, got: %r"
                                % err[:300])
