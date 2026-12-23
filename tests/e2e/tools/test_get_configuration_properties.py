@@ -143,7 +143,9 @@ def test_extension_project_returns_extension_properties():
     # model's defaults, which an agent would take for the settings in force.
     for prop in ("dataLockControlMode", "modalityUseMode", "objectAutonumerationMode"):
         assert_not_contains(r.text, prop + ":", "an extension must not report the base-only " + prop)
-    assert_contains(r.text, "baseOnlyProperties: dataLockControlMode, modalityUseMode, objectAutonumerationMode "
+    # The YAML scalar may be quoted (it holds commas), so the key and the text are checked apart.
+    assert_contains(r.text, "baseOnlyProperties: ", "the extension answer says where the base-only settings are read")
+    assert_contains(r.text, "dataLockControlMode, modalityUseMode, objectAutonumerationMode "
                     "are set in the base configuration, not in an extension; read them with projectName=" + PROJECT,
                     "the extension answer names where those settings are read")
     assert_no_diff("a read tool must not touch the project on disk")
