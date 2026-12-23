@@ -39,6 +39,9 @@ import com.ditrix.edt.mcp.server.utils.ProjectContext;
  */
 public class GetConfigurationPropertiesTool implements IMcpTool
 {
+    /** The behaviour settings only a base configuration holds. */
+    static final String BASE_ONLY = "dataLockControlMode, modalityUseMode, objectAutonumerationMode"; //$NON-NLS-1$
+
     public static final String NAME = "get_configuration_properties"; //$NON-NLS-1$
     
     @Override
@@ -141,10 +144,11 @@ public class GetConfigurationPropertiesTool implements IMcpTool
                     return ToolResult.error("Configuration object not available").toJson();
                 }
                 StringBuilder yaml = new StringBuilder();
-                appendConfigurationProperties(yaml, configuration);
+                appendConfigurationProperties(yaml, configuration, matched.isExtension);
                 if (matched.isExtension)
                 {
                     appendExtensionProperties(yaml, configuration);
+                    appendScalar(yaml, "baseOnlyProperties", baseOnlyNote(matched.configProject)); //$NON-NLS-1$
                 }
                 appendScalar(yaml, McpKeys.PROJECT_NAME, matched.project.getName());
                 return yaml.toString();
@@ -272,10 +276,14 @@ public class GetConfigurationPropertiesTool implements IMcpTool
      * the exact order/format used for both base configurations and extensions. Null
      * scalars and empty localized maps are omitted by the append* helpers.
      *
+     * The behaviour settings in {@link #BASE_ONLY} are skipped for an extension: its root does not hold them, and
+     * their getters would report the model's defaults, not the values in force.
+     *
      * @param yaml the YAML accumulator
      * @param configuration the configuration object to read from
+     * @param extension whether the configuration is an extension's root
      */
-    private static void appendConfigurationProperties(StringBuilder yaml, Configuration configuration)
+    private static void appendConfigurationProperties(StringBuilder yaml, Configuration configuration, boolean extension)
     {
         appendScalar(yaml, "name", configuration.getName()); //$NON-NLS-1$
         appendMap(yaml, "synonym", toLocalizedMap(configuration.getSynonym())); //$NON-NLS-1$
@@ -289,7 +297,7 @@ public class GetConfigurationPropertiesTool implements IMcpTool
         {
             appendScalar(yaml, "defaultRunMode", configuration.getDefaultRunMode().toString()); //$NON-NLS-1$
         }
-        if (configuration.getDataLockControlMode() != null)
+        if (!extension && configuration.getDataLockControlMode() != null)
         {
             appendScalar(yaml, "dataLockControlMode", configuration.getDataLockControlMode().toString()); //$NON-NLS-1$
         }
@@ -297,7 +305,7 @@ public class GetConfigurationPropertiesTool implements IMcpTool
         {
             appendScalar(yaml, "compatibilityMode", configuration.getCompatibilityMode().toString()); //$NON-NLS-1$
         }
-        if (configuration.getModalityUseMode() != null)
+        if (!extension && configuration.getModalityUseMode() != null)
         {
             appendScalar(yaml, "modalityUseMode", configuration.getModalityUseMode().toString()); //$NON-NLS-1$
         }
@@ -305,7 +313,7 @@ public class GetConfigurationPropertiesTool implements IMcpTool
         {
             appendScalar(yaml, "interfaceCompatibilityMode", configuration.getInterfaceCompatibilityMode().toString()); //$NON-NLS-1$
         }
-        if (configuration.getObjectAutonumerationMode() != null)
+        if (!extension && configuration.getObjectAutonumerationMode() != null)
         {
             appendScalar(yaml, "objectAutonumerationMode", configuration.getObjectAutonumerationMode().toString()); //$NON-NLS-1$
         }
@@ -366,6 +374,19 @@ public class GetConfigurationPropertiesTool implements IMcpTool
      * @param yaml the YAML accumulator
      * @param configuration the extension configuration object to read from
      */
+    /**
+     * Where an extension's {@link #BASE_ONLY} settings are read: they belong to the base configuration.
+     *
+     * @param configProject the extension project
+     * @return the note, naming the base project when the extension is bound to one
+     */
+    static String baseOnlyNote(IConfigurationAware configProject)
+    {
+        IProject base = configProject instanceof IExtensionProject extension ? extension.getParentProject() : null;
+        return BASE_ONLY + " are set in the base configuration, not in an extension; read them with projectName=" //$NON-NLS-1$
+            + (base == null ? "<the base project>" : base.getName()); //$NON-NLS-1$
+    }
+
     private static void appendExtensionProperties(StringBuilder yaml, Configuration configuration)
     {
         // A synthetic marker that this project is a configuration EXTENSION.

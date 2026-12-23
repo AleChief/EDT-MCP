@@ -122,10 +122,10 @@ public class GetConfigurationPropertiesToolTest
         config.getSynonym().put("en", "Sample configuration");
         config.getSynonym().put("ru", "Тестовая конфигурация");
         var render = GetConfigurationPropertiesTool.class.getDeclaredMethod("appendConfigurationProperties",
-            StringBuilder.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class);
+            StringBuilder.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class, boolean.class);
         render.setAccessible(true);
         StringBuilder yaml = new StringBuilder();
-        render.invoke(null, yaml, config);
+        render.invoke(null, yaml, config, false);
         String body = yaml.toString();
         assertTrue(body, body.contains("defaultLanguage: ru\n"));
         assertTrue(body, body.contains("defaultLanguageName: Russian\n"));
@@ -146,5 +146,27 @@ public class GetConfigurationPropertiesToolTest
         render.invoke(null, yaml, config);
         assertTrue(yaml.toString(), yaml.toString().contains("projectKind: Extension\n"));
         assertTrue(yaml.toString(), yaml.toString().contains("namePrefix: Ext_\n"));
+    }
+
+    @Test
+    public void anExtensionRootDoesNotReportTheBaseOnlyBehaviourSettings() throws Exception
+    {
+        var config = com._1c.g5.v8.dt.metadata.mdclass.MdClassFactory.eINSTANCE.createConfiguration();
+        config.setName("Sample");
+        var render = GetConfigurationPropertiesTool.class.getDeclaredMethod("appendConfigurationProperties",
+            StringBuilder.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class, boolean.class);
+        render.setAccessible(true);
+        StringBuilder base = new StringBuilder();
+        render.invoke(null, base, config, false);
+        StringBuilder extension = new StringBuilder();
+        render.invoke(null, extension, config, true);
+        for (String property : GetConfigurationPropertiesTool.BASE_ONLY.split(", "))
+        {
+            assertTrue(base.toString(), base.toString().contains(property + ": "));
+            assertFalse(extension.toString(), extension.toString().contains(property + ": "));
+        }
+        assertTrue(extension.toString(), extension.toString().contains("name: Sample\n"));
+        assertEquals(GetConfigurationPropertiesTool.BASE_ONLY + " are set in the base configuration, not in an extension; "
+            + "read them with projectName=<the base project>", GetConfigurationPropertiesTool.baseOnlyNote(null));
     }
 }

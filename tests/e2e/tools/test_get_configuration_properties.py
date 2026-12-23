@@ -139,6 +139,13 @@ def test_extension_project_returns_extension_properties():
     # The resolved project name is the extension EDT project (proves matchedProject).
     assert_contains(r.text, "projectName: " + TESTS_PROJECT,
                     "resolved project name must be the extension project")
+    # The extension root holds no lock, modality or autonumbering mode: their getters would report the
+    # model's defaults, which an agent would take for the settings in force.
+    for prop in ("dataLockControlMode", "modalityUseMode", "objectAutonumerationMode"):
+        assert_not_contains(r.text, prop + ":", "an extension must not report the base-only " + prop)
+    assert_contains(r.text, "baseOnlyProperties: dataLockControlMode, modalityUseMode, objectAutonumerationMode "
+                    "are set in the base configuration, not in an extension; read them with projectName=" + PROJECT,
+                    "the extension answer names where those settings are read")
     assert_no_diff("a read tool must not touch the project on disk")
 
 
