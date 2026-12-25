@@ -14,7 +14,7 @@ import time
 import urllib.error
 from pathlib import Path
 
-from .client import OPENER, Client
+from .client import OPENER, Client, within
 
 WIN = platform.system() == "Windows"
 # Same as in 1cedt.ini: without these options the EDT index is not built. Needed only if EDT is built on top of plain Eclipse.
@@ -75,10 +75,11 @@ class Edt:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:
-                with OPENER.open(f"http://127.0.0.1:{self.port}/health", timeout=3) as r:
-                    if r.status == 200:
-                        self.client.open()
-                        return self.client
+                with within(3), OPENER.open(f"http://127.0.0.1:{self.port}/health", timeout=3) as r:
+                    up = r.status == 200
+                if up:
+                    self.client.open()
+                    return self.client
             except (urllib.error.URLError, OSError, http.client.HTTPException):
                 pass
             if self.proc.poll() is not None:
@@ -94,11 +95,11 @@ class Edt:
         text = "".join(p.read_text(encoding="utf-8", errors="replace") for p in logs if p.is_file())
         return "BindException" in text or "Address already in use" in text
 
-    def alive(self) -> bool:
+    def alive(self, limit: float = 10) -> bool:
         try:
-            with OPENER.open(f"http://127.0.0.1:{self.port}/health", timeout=10) as r:
+            with within(limit), OPENER.open(f"http://127.0.0.1:{self.port}/health", timeout=limit) as r:
                 return r.status == 200
-        except (urllib.error.URLError, OSError):
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
             return False
 
     def errors(self) -> list[str]:

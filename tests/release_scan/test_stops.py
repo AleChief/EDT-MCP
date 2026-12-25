@@ -17,6 +17,7 @@ from pathlib import Path
 import scan
 import sys
 from scanner import edits, http_checks, release, report
+from scanner import edt as scanner_edt
 from scanner.client import Answer, Client, Hung
 from scanner.lab import Lab, fields, shape
 from unittest import mock
@@ -442,6 +443,17 @@ class Server(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:
+        if type(self).health == "slow":  # a 200 whose headers never end
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            self.close_connection = True
+            return
         self.send_response(200 if type(self).health else 503)
         self.end_headers()
 
@@ -516,6 +528,18 @@ class Calls(unittest.TestCase):
         self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
         self.assertEqual(http_checks.raw(f"http://127.0.0.1:{self.http.server_address[1]}/mcp", {}, {}, limit=0.5)[0], 0)
         self.assertLess(time.monotonic() - start, 3.5)
+
+    def test_a_health_probe_whose_headers_never_end_is_a_failed_probe(self) -> None:
+        self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = "plain", "slow"
+        self.client.probe = 0.5
+        start = time.monotonic()
+        self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+        with self.assertRaises(Hung):
+            self.client.rpc("tools/call")
+        edt = object.__new__(scanner_edt.Edt)
+        edt.port = self.http.server_address[1]
+        self.assertFalse(edt.alive(limit=0.5))
+        self.assertLess(time.monotonic() - start, 4)
 
     def test_an_error_status_without_a_reply_is_an_unanswered_call(self) -> None:
         self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = "plain", False

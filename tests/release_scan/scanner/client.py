@@ -55,6 +55,8 @@ def within(limit: float) -> Iterator[None]:
     timer.start()
     try:
         yield
+        if fired.is_set():  # http.client may take the shut socket's EOF for the end of the headers
+            raise TimeoutError(f"the answer did not end in {limit:.0f} s")
     except (OSError, http.client.HTTPException, ValueError) as e:
         if fired.is_set() and not isinstance(e, TimeoutError):
             raise TimeoutError(f"the answer did not end in {limit:.0f} s") from e
@@ -166,6 +168,7 @@ class Client:
         self.session, self.n = "", 0
         self.unanswered = 0  # calls in a row without an answer
         self.deadline = float("inf")  # time.monotonic() after which the scan is stopped as hung
+        self.probe = 10.0  # seconds for the health probe
         self.lock = threading.Lock()
         self.tools: dict[str, dict] = {}
 
@@ -232,7 +235,7 @@ class Client:
 
     def answers_anew(self) -> bool:
         try:
-            with within(10), OPENER.open(self.url.rsplit("/", 1)[0] + "/health", timeout=10) as r:
+            with within(self.probe), OPENER.open(self.url.rsplit("/", 1)[0] + "/health", timeout=self.probe) as r:
                 return r.status == 200
         except urllib.error.HTTPError as e:
             e.close()
