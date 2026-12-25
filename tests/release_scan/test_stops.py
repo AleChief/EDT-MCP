@@ -47,6 +47,22 @@ class Stops(unittest.TestCase):
     def test_same(self) -> None:
         self.assertEqual(self.why(), {})
 
+    def test_a_check_written_only_on_failure_stops_when_the_previous_version_had_the_tool(self) -> None:
+        self.new["checks"].append(check("set.Catalog.X.Comment", "fail", tool="t", area="edit"))
+        self.assertEqual(set(self.why()), {"set.Catalog.X.Comment"})
+
+    def test_a_failure_of_a_new_tool_or_against_a_cut_short_baseline_does_not_stop(self) -> None:
+        self.new["checks"].append(check("contract.crash.new_tool", "fail", tool="new_tool", area="contract"))
+        self.assertEqual(self.why(), {})
+        self.new["checks"].append(check("set.Catalog.X.Comment", "fail", tool="t", area="edit"))
+        self.old["checks"].append(check("import.demo", "fail"))
+        self.new["checks"].append(check("import.demo", "fail"))
+        self.assertEqual(set(self.why()), {"import.demo"}, "only the failed load itself")
+
+    def test_a_reference_configuration_that_did_not_load_stops_even_with_nothing_to_compare(self) -> None:
+        self.new["checks"].append(check("import.demo", "fail"))
+        self.assertEqual(set(scan.stops(self.new, None, None, [])[1]), {"import.demo"})
+
     def test_a_check_broken_on_the_answer_does_not_stop_with_nothing_to_compare(self) -> None:
         self.new["checks"].append(check("x", **CRASH))
         self.assertEqual(scan.stops(self.new, None, None, [])[1], {})

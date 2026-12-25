@@ -5,7 +5,9 @@ scanner creates. It checks each answer against what the configuration is known t
 with the previous release. It looks for these problems:
 
 - a tool, a parameter or an enum value disappeared, a parameter changed its type or became required;
-- a check that passed in the previous release fails now;
+- a check that passed in the previous release fails now, or a failure the previous release did not have (a property
+  that is no longer written, a Java error shown to the user, a call that hangs) appears in a tool it already had;
+- the reference configuration does not load, so almost nothing could be checked;
 - a part of an answer (a JSON field, a front matter key, a section, a table column) disappeared from every answer;
 - the server does not start, stops answering, or crashes.
 
@@ -21,12 +23,13 @@ Answers that only got longer or reworded do not stop a release. They are listed 
 - **By hand.** Actions → *Release scan* → *Run workflow*. It scans any published version against any other.
   Leave both fields empty to scan the latest release against the one before it.
 
-The `release-scan` artifact holds `report.html`, `report.json`, `summary.txt` and the log. The run keeps it whatever
-the result, so it is there when the scan fails.
+The `release-scan` artifact holds `report.html`, `report.json`, `summary.txt` and the log. It is uploaded whatever
+the result; if the scanner itself crashed (code 4), only the log may be there.
 
-EDT comes from the public update site `edt.1c.ru`, with no account. The runner keeps it in the Actions cache. A run
-takes 12 to 20 minutes: longer on a cold cache and when a failure needs its second run. The 1C platform is not installed, so the scan does not cover
-tools that need it.
+EDT comes from the public update site `edt.1c.ru`, with no account, and is kept in the Actions cache. A run started
+by a tag cannot read a cache saved by another tag, so a release run installs EDT again unless the scan was run by
+hand on the default branch with the same EDT build. A run takes 12 to 20 minutes: longer on a cold cache and when a
+problem needs its second run. The 1C platform is not installed, so the scan does not cover tools that need it.
 
 ## Exit codes
 
@@ -35,14 +38,15 @@ tools that need it.
 | 0 | nothing broke | continues |
 | 1 | a regression: see "Stops the release" in the log | stops |
 | 2 | the server did not start, stopped answering, or crashed | stops |
-| 3 | not everything was checked: nothing broke in what ran, but the build could not be compared (the previous release did not download or did not run to the end twice) or the scanner's self-check failed | continues with a warning |
+| 3 | not everything was checked: nothing broke in what ran, but a part of the scan did not run (a step or the scanner's self-check broke, or with nothing to compare a check could not read an answer) or the build could not be compared (the previous release did not download, or did not run to the end twice) | continues with a warning |
 | 4 | the scanner itself crashed | stops |
 
-A check that crashes on an answer counts as a failure: a changed answer that the scanner cannot read is a regression
-too.
+A check that the previous release passed and that now cannot read its answer counts as a regression: a changed answer
+that the scanner cannot read is a regression too. With nothing to compare, it is a gap (code 3).
 
-Every failure is confirmed by a second run of the same build. Some checks depend on timing, and a failure that does
-not repeat is reported but does not stop the release. A server crash stops the release even if it happened once.
+Every problem that would stop the release is confirmed by a second run of the same build. Some checks depend on
+timing, and a problem that does not repeat is reported but does not stop the release. A server crash stops the
+release even if it happened once.
 
 ## When a change is intended
 
@@ -72,7 +76,8 @@ python tests/release_scan/scan.py --help
 ```
 
 On Linux x86_64 `--edt` can be left out: the scanner downloads EDT into `tests/release_scan/cache`. The plugin is
-always installed into a copy of EDT, never into the given folder. Reports go to `tests/release_scan/results/<name>/`.
+always installed into a copy of EDT, never into the given folder, and a build given by `--site` is installed again on
+every run. Reports go to `tests/release_scan/results/<name>/`, with `-quick` added for `--quick` runs.
 
 The stop rules have unit tests that need no EDT:
 

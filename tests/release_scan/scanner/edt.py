@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import os
 import platform
 import re
@@ -77,7 +78,7 @@ class Edt:
                     if r.status == 200:
                         self.client.open()
                         return self.client
-            except (urllib.error.URLError, OSError):
+            except (urllib.error.URLError, OSError, http.client.HTTPException):
                 pass
             if self.proc.poll() is not None:
                 break

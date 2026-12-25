@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
 import shutil
@@ -194,7 +195,7 @@ def main() -> int:
     ap.add_argument("--site", type=Path, help="your own plugin build: p2 folder or MCP-EDT.*.zip")
     ap.add_argument("--source", type=Path, help="plugin sources for the Code column; downloaded automatically for releases")
     ap.add_argument("--name", default="", help="report name; the plugin version by default")
-    ap.add_argument("--baseline", metavar="X.Y.Z|report.json|no", help="what to compare with: a release, an existing report or no; the previous release by default if --release is given")
+    ap.add_argument("--baseline", metavar="X.Y.Z|report.json|no", help="what to compare with: a release, an existing report or no; the previous release by default if --release or --site is given")
     ap.add_argument("--quick", action="store_true", help="answers only, no writes to the project")
     ap.add_argument("--out", type=Path, default=HERE / "results", help="folder for reports")
     ap.add_argument("--cache", type=Path, default=HERE / "cache", help="folder for downloads and copies of EDT")
@@ -223,6 +224,7 @@ def main() -> int:
             zipfile.ZipFile(site).extractall(box)
             site = box
         version = args.name or "local-build"
+        shutil.rmtree(args.cache / f"{version}-on-{args.edt_version}", ignore_errors=True)  # a rebuilt plugin under the same name
         target, source = release.with_plugin(home, args.edt_version, site, version, java, args.cache), args.source
     elif args.release:
         version = release.published() if args.release == "latest" else args.release.lstrip("v")
@@ -240,7 +242,7 @@ def main() -> int:
     diff = report.compare(rep, base) if base else None
     down, broken = stops(rep, base, diff, accept)
     if down or broken:
-        print(f"Passed before but not now: {len(down) + len(broken)}. Running again to rule out chance.", flush=True)
+        print(f"Problems that stop the release: {len(down) + len(broken)}. Running again to rule out chance.", flush=True)
         again = run()
         down_again = stops(again, base, None, accept)[0]
         if down and not down_again:
@@ -251,7 +253,7 @@ def main() -> int:
             report.confirm(rep, again)
         diff = report.compare(rep, base) if base else None
         down, broken = stops(rep, base, diff, accept)
-    folder = args.out / re.sub(r"[^\w.-]", "_", rep["version"])
+    folder = args.out / (re.sub(r"[^\w.-]", "_", rep["version"]) + ("-quick" if args.quick else ""))
     new = save(rep, diff, folder)
     print()
     print(report.summary(rep, diff))
@@ -284,7 +286,7 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
             if not cut_short(cached):
                 return cached  # a report cut short is scanned again
         old_home, old_source = prepared(prev)  # type: ignore[operator]
-    except (SystemExit, OSError, urllib.error.URLError, ValueError) as e:
+    except (SystemExit, OSError, urllib.error.URLError, ValueError, http.client.HTTPException) as e:
         raise Unavailable(str(e.code if isinstance(e, SystemExit) else e)) from e
     base = scan(old_home, java, old_source, prev, args.keep, args.quick)
     if cut_short(base) and base["seconds"] < SCAN_LIMIT / 4:
@@ -322,8 +324,17 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
     down = [c["id"] for c in rep["checks"] if report.server_down(c)]  # whatever the previous version did
     found = [(c["id"], f"the check broke on the answer, {c['actual'][:300]}") for c in rep["checks"]
              if c["cause"] == "scanner-crash" and c["status"] == "fail" and base and c["id"] not in was]  # with nothing to compare, a gap
+    import_failed = any(c["id"] == "import.demo" and c["status"] == "fail" for c in rep["checks"])
+    if import_failed and not down:
+        found.append(("import.demo", "the reference configuration did not load, so almost nothing was checked"))
     if diff:
         found += [(i, "worked before and stopped working") for i in diff["regressed"] if by[i]["area"] != "source" and i not in down]
+        if not cut_short(base):  # type: ignore[arg-type]
+            # Both versions run the same checks, so a check only the new version has is one that is written only
+            # when it fails (a property lost, a Java error shown to the user, a call that hung), unless its tool is new.
+            tools = set(base["schema"])  # type: ignore[index]
+            found += [(i, "failed, and the previous version did not") for i in diff["appeared"]
+                      if by[i]["area"] != "source" and (by[i]["tool"] is None or by[i]["tool"] in tools) and not i.startswith(report.LUCK) and i not in down]
         found += [(s["id"], s["what"]) for s in diff["schema"] if s["bad"]]
         found += [(f["id"], "this part of the answer is gone") for f in diff["fields"]]
         if not down:  # after a crash almost nothing ran, and the cause is already named

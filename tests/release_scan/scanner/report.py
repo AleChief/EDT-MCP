@@ -235,7 +235,7 @@ def drafts(rep: dict[str, Any], diff: dict[str, Any] | None, out: Path) -> list[
 def html(rep: dict[str, Any], diff: dict[str, Any] | None, out: Path) -> None:
     data = {k: rep[k] for k in ("version", "version_line", "platform", "date", "seconds", "calls", "schema", "checks")}
     data["static"], data["sources"], data["groups_of"], data["kinds"] = rep["static"], SOURCES, GROUPS, [[k.en, k.ru] for k in model.KINDS.values()]
-    data["areas"], data["groups"], data["diff"] = AREAS, groups(rep, diff), diff
+    data["areas"], data["groups"], data["diff"], data["verdict"] = AREAS, groups(rep, diff), diff, rep.get("verdict")
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     page = (HERE / "template.html").read_text(encoding="utf-8")
     out.write_text(page.replace("/*DATA*/null", text), encoding="utf-8")

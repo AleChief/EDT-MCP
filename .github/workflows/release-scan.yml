@@ -65,7 +65,8 @@ jobs:
           echo "key=release-scan-edt-$EDT_CHANNEL-$build-${{ hashFiles('tests/release_scan/scanner/release.py') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the EDT base
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
           key: ${{ steps.edt.outputs.key }}
@@ -97,13 +98,22 @@ jobs:
           fi
           code=0
           python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log || code=$?
-          # 3: not everything was checked. Nothing broke in what ran, but the build could not be compared,
-          # for example because the previous release did not download. Every other non-zero code stops.
+          # 3: not everything was checked. Nothing broke in what ran, but part of the scan did not run or the
+          # build could not be compared, for example because the previous release did not download.
+          # Every other non-zero code stops.
           if [ "$code" = 3 ]; then
-            echo "::warning::The build was checked, but not completely: the reason is in this step's log"
+            echo "::warning::Not everything was checked: the lines 'Not everything was checked' in this step's log say what"
             code=0
           fi
           exit "$code"
+
+      # Saved whatever the scan found, so that a red run does not make the next one install EDT again.
+      - name: Save the EDT base
+        if: always() && steps.restore.outputs.cache-hit != 'true' && hashFiles(format('tests/release_scan/cache/edt-{0}/ready', env.EDT_CHANNEL)) != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
+          key: ${{ steps.edt.outputs.key }}
 
       - name: Show the summary
         if: always()

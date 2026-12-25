@@ -178,7 +178,7 @@ def modules(lab: Lab, p: Project) -> None:
     for par, title, args, want in cases:
         n += 1
         if p.text(path) != T1:
-            (p.root / "src" / path).write_text(T1, encoding="utf-8", newline="\n")
+            (p.root / "src" / path).write_bytes((T1).encode("utf-8"))
         if not lab.has("write_module_source", par) or "mode" in args and args["mode"] not in str(lab.params("write_module_source").get("mode")):
             continue
         a = p.do("write_module_source", {"fqn": "CommonModule.Правка", "awaitMarkers": False, "expectedHash": p.hash("CommonModule.Правка"), **args})
@@ -251,7 +251,7 @@ def fresh(lab: Lab, p: Project) -> None:
         before = len(count(ask("find_references", {"objectFqn": PRICES})))
         body = f"\nПроцедура Свежая{k}() Экспорт\n\tЦены.Пересчитать();\nКонецПроцедуры\n"
         if k % 2:
-            f.write_text(f.read_text(encoding="utf-8") + body, encoding="utf-8", newline="\n")
+            f.write_bytes((f.read_text(encoding="utf-8") + body).encode("utf-8"))
         else:
             p.do("write_module_source", {"fqn": CALLS, "mode": "append", "source": body.strip("\n"), "awaitMarkers": False})
         r, s = ask("find_references", {"objectFqn": PRICES}), ask("get_problem_summary", {})
@@ -431,10 +431,10 @@ def git(lab: Lab, edt: Edt) -> None:
         return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a], capture_output=True, text=True, encoding="utf-8", check=True, timeout=120).stdout
     run("init", "-q", "-b", "master"), run("add", "-A"), run("commit", "-qm", "1"), run("tag", "v1"), run("checkout", "-qb", "ветка")
     k = r / "DemoGit/src/CommonModules/Цены/Module.bsl"
-    k.write_text(k.read_text(encoding="utf-8").replace("Возврат 1;", "Возврат 2;"), encoding="utf-8", newline="\n")
+    k.write_bytes((k.read_text(encoding="utf-8").replace("Возврат 1;", "Возврат 2;")).encode("utf-8"))
     run("commit", "-qam", "2"), run("checkout", "-q", "master")
     k = r / "DemoGit/src/Catalogs/Склады/Склады.mdo"
-    k.write_text(k.read_text(encoding="utf-8").replace("<value>Склады</value>", "<value>Склады наши</value>"), encoding="utf-8", newline="\n")
+    k.write_bytes((k.read_text(encoding="utf-8").replace("<value>Склады</value>", "<value>Склады наши</value>")).encode("utf-8"))
     run("commit", "-qam", "3")
     p = Project(lab, edt, "DemoGit", r / "DemoGit")
     a = lab.call("import_existing_project", {"path": "scan/repo/DemoGit", "waitSeconds": 45}, again=True)
