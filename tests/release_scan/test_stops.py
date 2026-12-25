@@ -568,7 +568,8 @@ class Fake:
     def __init__(self, answer):
         self.answer, self.tools = answer, {}
         self.tools = {t: {"name": t, "inputSchema": {"properties": {"projectName": {}, "objectFqns": {}, "assignable": {}, "fqn": {}, "properties": {}}}}
-                      for t in ("get_metadata_details", "modify_metadata", "list_git_branches", "switch_git_branch", "read_method_source", "create_git_branch", "compare_configurations", "import_existing_project", "list_projects")}
+                      for t in ("get_metadata_details", "modify_metadata", "list_git_branches", "switch_git_branch", "read_method_source", "create_git_branch", "compare_configurations", "import_existing_project", "list_projects",
+                                "get_server_status", "import_configuration_from_xml", "find_references", "get_problem_summary", "write_module_source")}
 
     def call(self, tool, args, timeout=None, follow=True):
         return self.answer(tool, args)
@@ -608,6 +609,38 @@ class Steps(unittest.TestCase):
                 edits.git(lab, mock.Mock(ws=ws, files=Path(d) / "files"))
         by = {c["id"]: c["status"] for c in lab.checks}
         self.assertEqual((by["git.import"], by["git.switch"], by["compare.result"]), ("pass", "fail", "fail"))
+
+
+class Readiness(unittest.TestCase):
+    def test_a_project_not_ready_after_the_tag_file_leaves_the_scan_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "ws" / scan.DEMO).mkdir(parents=True)
+            edt = mock.Mock(ws=Path(d) / "ws", files=Path(d) / "files")
+            edt.errors.return_value = []
+            lab = Lab(Fake(lambda tool, args: said("OK")), [])
+            with mock.patch.object(edits.Project, "ready", side_effect=[True, True, False]), mock.patch.object(scan, "run_step"), \
+                    mock.patch.object(scan.checks, "contract"), mock.patch.object(scan.checks, "uncovered"), mock.patch.object(scan.time, "sleep"):
+                got = scan.scan_body(lab, edt, Path(d), None, None, "1.0.0", True, time.monotonic())
+        self.assertTrue(report.cut_short(got))
+        self.assertTrue(scan.gaps_of(got, None))
+
+    def test_answers_after_a_wait_that_ran_out_prove_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            module = Path(d) / "src/CommonModules/Запуск/Module.bsl"
+            module.parent.mkdir(parents=True)
+            module.write_text("", encoding="utf-8")
+            calls = iter(range(1, 9))
+
+            def found(tool, args):  # one more reference after every edit: the answers are fresh
+                return said("\n".join(f"Line {i}" for i in range(next(calls))) if tool == "find_references" else "same")
+            lab = Lab(Fake(found), [])
+            ready = [True] * 8
+            ready[3] = False
+            with mock.patch.object(edits.Project, "ready", side_effect=ready), mock.patch.object(edits.time, "sleep"):
+                edits.fresh(lab, edits.Project(lab, mock.Mock(ws=Path(d)), "W", Path(d)))
+        by = {c["id"]: c for c in lab.checks}
+        self.assertEqual(by["fresh.find_references"]["status"], "fail")
+        self.assertIn("did not become ready 1 times", by["fresh.find_references"]["actual"])
 
 
 class Options(unittest.TestCase):

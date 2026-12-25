@@ -133,7 +133,9 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
         tags = edt.ws / DEMO / ".settings/metadata-tags.yaml"
         tags.parent.mkdir(exist_ok=True)
         tags.write_text(model.TAGS, encoding="utf-8")
-        edits.Project(lab, edt, DEMO).ready()
+        if not edits.Project(lab, edt, DEMO).ready():  # the checks below would read a project still being rebuilt
+            lab.add("scanner.ready.tags", "The reference project is ready after the tag file is written", False, area="tool", sev="crit", cause="scanner-crash",
+                    table="Workspace", expected=f"project {DEMO} is ready", actual="it did not become ready")
         time.sleep(3)  # background EDT checks are still adding markers
 
         def step(title: str, *run: object) -> None:

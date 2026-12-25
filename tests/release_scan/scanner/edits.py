@@ -256,9 +256,10 @@ def fresh(lab: Lab, p: Project) -> None:
     word = lambda a: re.search(r"incomplete|building|not confirmed|pending|may be low", a.text, re.I) is not None  # noqa: E731
     count = lambda a: [int(x) for x in re.findall(r"Line (\d+)", a.text)]  # noqa: E731
     stale: dict[str, tuple[Answer, str]] = {}
+    late = 0  # waits for readiness that ran out: an answer after one proves nothing
     f = p.root / "src/CommonModules/Запуск/Module.bsl"
     for k in range(4):
-        p.ready()
+        late += not p.ready()
         before = len(count(ask("find_references", {"objectFqn": PRICES})))
         body = f"\nПроцедура Свежая{k}() Экспорт\n\tЦены.Пересчитать();\nКонецПроцедуры\n"
         if k % 2:
@@ -268,7 +269,7 @@ def fresh(lab: Lab, p: Project) -> None:
         r, s = ask("find_references", {"objectFqn": PRICES}), ask("get_problem_summary", {})
         if len(count(r)) <= before and not word(r):
             stale.setdefault("find_references", (r, f"{len(count(r))} calls, but there must be {before + 1}"))
-        p.ready()
+        late += not p.ready()
         time.sleep(1.5)
         s2 = ask("get_problem_summary", {})
         if s.text != s2.text and not s.error and not word(s):
@@ -276,7 +277,9 @@ def fresh(lab: Lab, p: Project) -> None:
             stale.setdefault("get_problem_summary", (s, f"{t(s)} issues in total, {t(s2)} a second and a half later"))
     for tool, title in (("find_references", "References right after a module edit"), ("get_problem_summary", "Problem summary right after a module edit")):
         a, note = stale.get(tool, (None, ""))
-        lab.add(f"fresh.{tool}", f"{title}: the answer is new or marked as incomplete", a is None, tool=tool, area="index", cause="stale-answer", call=a, expected="the last edit is taken into account, or the answer says the data is still being computed", actual=note, note="Depends on the machine speed: on a large configuration the rebuild takes longer." if a else "")
+        if late and a is None:
+            note = f"the project did not become ready {late} times out of 8"
+        lab.add(f"fresh.{tool}", f"{title}: the answer is new or marked as incomplete", a is None and not note, tool=tool, area="index", cause="stale-answer", call=a, expected="the last edit is taken into account, or the answer says the data is still being computed", actual=note, note="Depends on the machine speed: on a large configuration the rebuild takes longer." if a else "")
 
 
 def structure(lab: Lab, p: Project, edt: Edt) -> None:
