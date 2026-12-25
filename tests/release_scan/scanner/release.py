@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import time
@@ -93,6 +94,26 @@ def source(version: str, cache: Path) -> Path:
     return dest
 
 
+def run_limited(cmd: list[str], out: object, limit: float) -> int | None:
+    """Runs a command with all it starts (EDT, its Java, the virtual display); None if it ran past the limit and was stopped."""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")  # type: ignore[arg-type]
+    try:
+        return p.wait(limit)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            p.wait(30)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
+
+
 INSTALL_LIMIT = 20 * 60  # seconds for one p2 director run; a normal one takes a few minutes
 
 
@@ -105,11 +126,11 @@ def director(home: Path, java: Path | None, sites: list[str], ius: str, log: Pat
         cmd = ["xvfb-run", "-a", *cmd]
     for n in range(tries):
         with open(log, "wb") as out:
-            try:
-                if subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=INSTALL_LIMIT).returncode == 0:
-                    return
-            except subprocess.TimeoutExpired:
-                print(f"  installation did not end in {INSTALL_LIMIT // 60} minutes", flush=True)
+            code = run_limited(cmd, out, INSTALL_LIMIT)
+        if code == 0:
+            return
+        if code is None:
+            print(f"  installation did not end in {INSTALL_LIMIT // 60} minutes", flush=True)
         print(f"  installation failed, attempt {n + 1} of {tries}", flush=True)
         time.sleep(15)
     raise SystemExit("Could not install components into EDT. End of the log:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]))

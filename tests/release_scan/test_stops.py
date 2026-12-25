@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 import scan
-from scanner import report
+import sys
+from scanner import release, report
 from scanner.client import Answer, Client, Hung
 from scanner.lab import fields, shape
 
@@ -219,12 +220,21 @@ class Calls(unittest.TestCase):
             self.client.rpc("tools/list")
 
 
+class Install(unittest.TestCase):
+    def test_an_installation_past_its_limit_is_stopped(self) -> None:
+        started = time.monotonic()
+        with tempfile.TemporaryFile() as out:
+            code = release.run_limited([sys.executable, "-c", "import time; time.sleep(60)"], out, 2)
+        self.assertIsNone(code)
+        self.assertLess(time.monotonic() - started, 30)
+
+
 class Previous(unittest.TestCase):
     def ask(self, *checks: dict) -> object:
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "1.0.0").mkdir()
             (Path(d) / "1.0.0" / "report.json").write_text(json.dumps(rep("1.0.0", *checks)), encoding="utf-8")
-            args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False)
+            args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
 
             def prepared(version: str) -> object:
                 raise OSError("scanned again")
@@ -236,8 +246,8 @@ class Previous(unittest.TestCase):
     def test_a_complete_report_is_taken_from_the_folder(self) -> None:
         self.assertEqual(self.ask(check("a")), "1.0.0")
 
-    def rescan(self, seconds: float) -> list[str]:
-        runs = [rep("1.0.0", check("server.hung", "fail")), rep("1.0.0", check("a"))]
+    def rescan(self, seconds: float, runs: list[dict] | None = None) -> list[str]:
+        runs = runs or [rep("1.0.0", check("server.hung", "fail")), rep("1.0.0", check("a"))]
         runs[0]["seconds"] = seconds
         seen = []
         real, save = scan.scan, scan.save
@@ -249,13 +259,22 @@ class Previous(unittest.TestCase):
                 got = scan.previous(args, "1.1.0", None, lambda v: (Path(d), None))
         finally:
             scan.scan, scan.save = real, save  # type: ignore[assignment]
-        return [str(len(seen)), "complete" if not scan.cut_short(got) else "cut short"]
+        return [str(len(seen)), "complete" if not scan.cut_short(got) else "cut short", str(len(got["checks"]))]
 
     def test_a_previous_version_that_failed_once_is_scanned_again(self) -> None:
-        self.assertEqual(self.rescan(60), ["2", "complete"])
+        self.assertEqual(self.rescan(60), ["2", "complete", "2"])
 
     def test_a_previous_version_that_hung_is_not_waited_for_again(self) -> None:
-        self.assertEqual(self.rescan(scan.SCAN_LIMIT), ["1", "cut short"])
+        self.assertEqual(self.rescan(scan.SCAN_LIMIT), ["1", "cut short", "2"])
+
+    def test_a_second_scan_that_reached_less_does_not_replace_the_first(self) -> None:
+        first = rep("1.0.0", check("scanner.step.0", **CRASH), check("a"), check("b"))
+        second = rep("1.0.0", check("server.start", "fail"))
+        self.assertEqual(self.rescan(60, [first, second]), ["2", "cut short", "4"])
+
+    def test_a_reference_configuration_that_did_not_load_cuts_the_scan_short(self) -> None:
+        self.assertTrue(scan.cut_short(rep("1.0.0", check("import.demo", "fail"))))
+        self.assertFalse(scan.cut_short(rep("1.0.0", check("import.demo"), check("a", "fail"))))
 
     def test_a_report_cut_short_is_scanned_again(self) -> None:
         self.assertEqual(self.ask(check("server.hung", "fail")), "scanned again")

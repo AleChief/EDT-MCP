@@ -122,6 +122,8 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
         lab.add("import.demo", "The reference configuration is loaded from XML", not a.error, tool="import_configuration_from_xml", param="importPath", area="edit", sev="crit", cause="answer-error", call=a, expected="project Demo is ready")
         if a.error:
             print("EDT did not load the reference configuration. It needs support for platform 8.5.1: if this EDT does not have it, install it as an EDT component. Tool answer: " + a.text[:700], flush=True)
+            if not edt.alive():  # one unanswered call is not yet a hang, so the crash is told here
+                lab.add("server.alive", "EDT responds after loading the reference configuration", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
             checks.contract(lab)
             return report.build(lab, {"tools": {}}, name or version, channel, time.monotonic() - started)
         a = load(EXT, "scan/cfe", baseProjectName=DEMO)
@@ -256,8 +258,8 @@ def main() -> int:
     print(f"\nReport: {folder / 'report.html'}")
     if new:
         print(f"Issue drafts for new causes ({len(new)}): {folder / 'new_issues'}")
-    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] in ("scanner-crash", "scanner") and c["status"] == "fail"]
-    if base and any(report.server_down(c) for c in base["checks"]):
+    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail"]
+    if base and cut_short(base):
         gaps.append(f"The previous version {base['version']} did not reach the end, nothing to compare with")
     for text in gaps:
         print(f"Not everything was checked: {text}")
@@ -276,7 +278,7 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
         return json.loads(Path(args.baseline).read_text(encoding="utf-8"))
     try:
         prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
-        ready = args.out / prev / "report.json"
+        ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
         if ready.is_file() and not args.fresh:
             cached = json.loads(ready.read_text(encoding="utf-8"))
             if not cut_short(cached):
@@ -287,16 +289,28 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
     base = scan(old_home, java, old_source, prev, args.keep, args.quick)
     if cut_short(base) and base["seconds"] < SCAN_LIMIT / 4:
         # a single failure of the previous version would leave nothing to compare with, and code 3 lets the
-        # release through; a version that hung is not waited for a second time
+        # release through; a version that used up a quarter of the time limit is not scanned a second time
         print(f"The scan of {prev} was cut short: scanning it again", flush=True)
-        base = scan(old_home, java, old_source, prev, args.keep, args.quick)
-    save(base, None, args.out / prev)
+        try:
+            again = scan(old_home, java, old_source, prev, args.keep, args.quick)
+        except Exception as e:  # noqa: BLE001 - the first report still compares what it reached
+            print(f"The second scan of {prev} broke: {type(e).__name__}: {e}", flush=True)
+        else:
+            base = fuller(base, again)
+    save(base, None, ready.parent)
     return base
 
 
+def fuller(first: dict, second: dict) -> dict:
+    """Of two scans of one version, the one that compares more: a complete one, else the one with more checks."""
+    if cut_short(first) != cut_short(second):
+        return first if cut_short(second) else second
+    return second if len(second["checks"]) >= len(first["checks"]) else first
+
+
 def cut_short(rep: dict) -> bool:
-    """The scan did not reach the end: the server went down or a step broke."""
-    return any(report.server_down(c) or c["cause"] == "scanner-crash" and c["status"] == "fail" for c in rep["checks"])
+    """The scan did not reach the end: the server went down, a step broke or the reference configuration did not load."""
+    return any(report.server_down(c) or (c["cause"] == "scanner-crash" or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
 
 
 def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:
