@@ -14,7 +14,7 @@ from pathlib import Path
 
 import scan
 import sys
-from scanner import release, report
+from scanner import http_checks, release, report
 from scanner.client import Answer, Client, Hung
 from scanner.lab import fields, shape
 
@@ -175,12 +175,56 @@ class TwoRuns(unittest.TestCase):
         self.assertEqual((down, why), (["server.alive"], {}))
 
 
+class Step(unittest.TestCase):
+    class Lab:
+        def __init__(self) -> None:
+            self.ids: list[str] = []
+
+        def add(self, cid: str, *args, **kw) -> None:
+            self.ids.append(cid)
+
+    def run_step(self, alive: bool, error: Exception) -> list[str]:
+        lab, edt = self.Lab(), type("E", (), {"alive": lambda self: alive})()
+        def fail() -> None:
+            raise error
+        scan.run_step(lab, edt, "answers", fail, lambda: lab.add("after"))  # type: ignore[arg-type]
+        return lab.ids
+
+    def test_a_dropped_connection_with_the_server_alive_is_a_broken_step(self) -> None:
+        self.assertEqual(self.run_step(True, ConnectionResetError("reset")), ["scanner.answers.0", "after"])
+
+    def test_a_dropped_connection_with_the_server_down_ends_the_scan(self) -> None:
+        with self.assertRaises(ConnectionError):
+            self.run_step(False, ConnectionResetError("reset"))
+
+    def test_a_hung_call_ends_the_scan(self) -> None:
+        with self.assertRaises(Hung):
+            self.run_step(True, Hung("hung"))
+
+
 class Confirm(unittest.TestCase):
     def test_a_failure_only_check_missing_from_a_complete_retry_did_not_fail(self) -> None:
-        first = rep("1.0.0", check("a"), check("contract.crash.t", "fail", tool="t", area="contract"))
-        report.confirm(first, rep("1.0.0", check("a")))
-        crash = next(c for c in first["checks"] if c["id"] == "contract.crash.t")
-        self.assertEqual((crash["status"], crash.get("flaky")), ("pass", True))
+        for retry, status in (((check("a"), check("t.ok", tool="t")), "pass"), ((check("a"),), "fail")):
+            first = rep("1.0.0", check("a"), check("t.ok", tool="t"), check("contract.crash.t", "fail", tool="t", area="contract"))
+            report.confirm(first, rep("1.0.0", *retry))
+            crash = next(c for c in first["checks"] if c["id"] == "contract.crash.t")
+            self.assertEqual(crash["status"], status, "the retry did not call t, so it proves nothing" if status == "fail" else "")
+
+    def test_a_check_the_retry_did_not_reach_still_fails(self) -> None:
+        first = rep("1.0.0", check("import.demo"), check("set.F"), check("set.F.p", "fail", cause="property-lost"))
+        report.confirm(first, rep("1.0.0", check("import.demo"), check("set.F")))
+        self.assertEqual(next(c for c in first["checks"] if c["id"] == "set.F.p")["status"], "fail")
+
+    def test_a_failure_only_check_seen_only_in_the_retry_did_not_fail(self) -> None:
+        first = rep("1.0.0", check("a", "fail"), check("t.ok", tool="t"))
+        report.confirm(first, rep("1.0.0", check("a"), check("t.ok", tool="t"), check("contract.crash.t", "fail", tool="t", area="contract")))
+        self.assertEqual({c["id"]: c["status"] for c in first["checks"]}, {"server.alive": "pass", "a": "pass", "t.ok": "pass", "contract.crash.t": "pass"})
+
+    def test_a_pass_in_a_retry_with_a_step_broken_in_both_versions_clears_the_failure(self) -> None:
+        base = rep("1.0.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
+        first = rep("1.1.0", check("import.demo"), check("a", "fail"), check("scanner.answers.3", **CRASH))
+        again = rep("1.1.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
+        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}))
 
     def test_a_retry_that_did_not_reach_the_end_proves_nothing(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("a"))
@@ -292,6 +336,13 @@ class Calls(unittest.TestCase):
                 self.http.RequestHandlerClass.health = False
                 with self.assertRaises(Hung):
                     self.client.rpc("tools/call")
+
+    def test_a_protocol_check_is_held_to_the_deadline(self) -> None:
+        self.http.RequestHandlerClass.health = None
+        start = time.monotonic()
+        status, text = http_checks.raw(f"http://127.0.0.1:{self.http.server_address[1]}/mcp", {}, {}, limit=0.5)
+        self.assertEqual(status, 0, text)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_an_error_body_that_never_ends_is_held_to_the_deadline(self) -> None:
         self.http.RequestHandlerClass.health = None

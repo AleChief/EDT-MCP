@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
-from .client import OPENER, PROTOCOL, Client
+from .client import OPENER, PROTOCOL, Client, read
 from .lab import Lab
 
 
-def raw(url: str, body: Any, head: dict[str, str], method: str = "POST") -> tuple[int, str]:
+def raw(url: str, body: Any, head: dict[str, str], method: str = "POST", limit: float = 10) -> tuple[int, str]:
     data = body if isinstance(body, (bytes, type(None))) else json.dumps(body, ensure_ascii=False).encode()
     h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **head}
+    end = time.monotonic() + limit
     try:
-        with OPENER.open(urllib.request.Request(url, data, h, method=method), timeout=10) as r:
-            return r.status, r.read(4000).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(4000).decode("utf-8", "replace")
-    except OSError as e:
+        try:
+            with OPENER.open(urllib.request.Request(url, data, h, method=method), timeout=limit) as r:
+                return r.status, read(r, end, limit)[:4000]
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, read(e, end, limit)[:4000]
+    except (OSError, http.client.HTTPException) as e:  # an answer that does not end in time is a result, not a scanner crash
         return 0, repr(e)
 
 

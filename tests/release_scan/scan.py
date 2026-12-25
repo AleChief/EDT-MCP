@@ -137,20 +137,7 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
         time.sleep(3)  # background EDT checks are still adding markers
 
         def step(title: str, *run: object) -> None:
-            t = time.monotonic()
-            for n, f in enumerate(run):
-                try:
-                    f()  # type: ignore[operator]
-                except (ConnectionError, SystemExit, KeyboardInterrupt):
-                    raise
-                except Exception as e:  # noqa: BLE001 - a step broken by a new kind of answer is a failure, not a reason to stop the scanner
-                    where = getattr(f, "__name__", "")
-                    lab.add(f"scanner.{title}.{n}", f"Step '{title}' ran to the end", False, area="tool", sev="crit", cause="scanner-crash", table="Workspace",
-                            expected="the step is completed", actual=f"{where} {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
-            print(f"  {title}: {time.monotonic() - t:.0f} s", flush=True)
-            if not edt.alive():
-                lab.add("server.alive", f"EDT responds after step '{title}'", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
-                raise ConnectionError(title)
+            run_step(lab, edt, title, *run)
         w = edits.Project(lab, edt, edits.W)
         try:
             step("answers", *[lambda f=f: f(lab) for f in (checks.base, checks.params, checks.negative, checks.objects, checks.properties, checks.forms, checks.modules, checks.calls, checks.queries, checks.extension, checks.descriptions)], lambda: selftest.run(lab), lambda: http_checks.run(lab, edt.port), lambda: extras.run(lab))
@@ -174,6 +161,26 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
             lab.add("log.errors", "The plugin writes no exceptions to the EDT log", True, area="source", table="Workspace", expected="no exceptions")
         static = static_java.run(source, lab.schema) if source else {"tools": {}}
         return report.build(lab, static, name or version, channel, time.monotonic() - started)
+
+
+def run_step(lab: Lab, edt: Edt, title: str, *run: object) -> None:
+    """One step of the scan: a broken part is a check failure; a server that went down ends the scan."""
+    t = time.monotonic()
+    for n, f in enumerate(run):
+        try:
+            f()  # type: ignore[operator]
+        except (Hung, SystemExit, KeyboardInterrupt):
+            raise
+        except Exception as e:  # noqa: BLE001 - a step broken by a new kind of answer is a failure, not a reason to stop the scanner
+            if isinstance(e, ConnectionError) and not edt.alive():
+                break  # the check below records the server going down
+            where = getattr(f, "__name__", "")
+            lab.add(f"scanner.{title}.{n}", f"Step '{title}' ran to the end", False, area="tool", sev="crit", cause="scanner-crash", table="Workspace",
+                    expected="the step is completed", actual=f"{where} {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
+    print(f"  {title}: {time.monotonic() - t:.0f} s", flush=True)
+    if not edt.alive():
+        lab.add("server.alive", f"EDT responds after step '{title}'", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
+        raise ConnectionError(title)
 
 
 def save(rep: dict, diff: dict | None, folder: Path) -> list[Path]:
@@ -272,9 +279,8 @@ def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tu
             rep, again = again, rep  # show the run that reached the end
         if down or down_again:
             report.crashed(rep, again)  # an interrupted run cannot recheck the rest
-        elif not cut_short(again):
-            report.confirm(rep, again)
-        # a retry that did not reach the end proves nothing: the failures of the first run stand
+        else:
+            report.confirm(rep, again)  # a retry that did not reach the end clears only what it passed
         diff = report.compare(rep, base) if base else None
         down, broken = stops(rep, base, diff, accept)
     return rep, diff, down, broken

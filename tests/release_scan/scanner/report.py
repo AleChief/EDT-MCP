@@ -133,16 +133,30 @@ def cut_short(rep: dict[str, Any]) -> bool:
     return any(server_down(c) or (c["cause"] == "scanner-crash" or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
 
 
+FAILURE_ONLY = ("timeout.", "contract.flag.", "contract.crash.")  # written only when a call of the tool failed
+
+
+def once(c: dict[str, Any], run: dict[str, Any]) -> bool:
+    """A check missing from a run that reached the end did not fail there: a failure-only check of a tool the run called, or a broken step."""
+    if cut_short(run):
+        return False
+    if c["id"].startswith(FAILURE_ONLY):
+        return any(x.get("tool") == c.get("tool") and not x["id"].startswith(FAILURE_ONLY) for x in run["checks"])
+    return c["cause"] == "scanner-crash"
+
+
 def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
     """Only what failed both times counts as a failure. The rest is marked as flaky."""
     mine, other = {c["id"] for c in rep["checks"]}, {c["id"]: c for c in again["checks"]}
-    complete = not cut_short(again)  # then a missing check is one written only on failure: it did not fail
+    flaky = {"status": "pass", "flaky": True, "note": "Passed in one run of two."}
     for c in rep["checks"]:
         twin = other.get(c["id"])
-        if c["status"] == "fail" and (twin["status"] == "pass" if twin else complete or c["cause"] == "scanner-crash"):
-            c.update(status="pass", flaky=True, note="Passed in one run of two.")
+        if c["status"] == "fail" and (twin["status"] == "pass" if twin else once(c, again)):
+            c.update(flaky)
     # If a step broke once, its checks did not run in the first run: take them from the second.
-    rep["checks"] = sorted(rep["checks"] + [c for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"], key=lambda c: c["id"])
+    taken = [{**c, **flaky} if c["status"] == "fail" and once(c, rep) and c["cause"] != "scanner-crash" else c
+             for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"]
+    rep["checks"] = sorted(rep["checks"] + taken, key=lambda c: c["id"])
     for key, a in rep["answers"].items():
         both = [f for f in (a.get("fields"), again["answers"].get(key, {}).get("fields")) if f is not None]
         a["fields"] = sorted(set().union(*both)) if both else None
