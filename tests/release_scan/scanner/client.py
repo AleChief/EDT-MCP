@@ -1,4 +1,4 @@
-"""Клиент MCP по HTTP: одна сессия, один запрос за раз, ответы разобраны в текст, структуру и признак ошибки."""
+"""MCP client over HTTP: one session, one request at a time, answers parsed into text, structure and an error flag."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from .names import PATH, address
 
 PROTOCOL = "2025-11-25"
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # сервер свой, прокси не нужен
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the server is our own, no proxy needed
 BUSY = re.compile(r"(?i)project is building|still being computed|project is restarting|not ready yet")
 JOB = re.compile(r"\*\*Pending:\*\*|# Background job: running")
 JOB_ID = re.compile(r"jobId[\"'`:* ]+([0-9A-Za-z][0-9A-Za-z._-]{5,})")
@@ -46,24 +46,24 @@ class Answer:
 
     @property
     def t(self) -> str:
-        """Текст, где адреса модулей приведены к одному виду: CommonModules/X/Module.bsl → CommonModule.X Module."""
+        """The text with module addresses brought to one form: CommonModules/X/Module.bsl → CommonModule.X Module."""
         return canon(self.text)
 
     def full(self) -> str:
-        """Текст и структура вместе: где бы сервер ни написал ответ, он здесь."""
+        """Text and structure together: wherever the server put the answer, it is here."""
         extra = json.dumps(self.data, ensure_ascii=False) if self.data is not None else ""
         return self.text + ("\n" + extra if extra and extra != self.text else "")
 
 
 class Hung(ConnectionError):
-    """Два вызова подряд без ответа: дальше прогон только упрётся в предел времени задания."""
+    """Two calls in a row without an answer: going on would only hit the job time limit."""
 
 
 class Client:
     def __init__(self, port: int, timeout: float = 120, path: str = "/mcp"):
         self.url, self.timeout = f"http://127.0.0.1:{port}{path}", timeout
         self.session, self.n = "", 0
-        self.unanswered = 0  # вызовов подряд без ответа
+        self.unanswered = 0  # calls in a row without an answer
         self.lock = threading.Lock()
         self.tools: dict[str, dict] = {}
 
@@ -85,10 +85,10 @@ class Client:
         start = time.monotonic()
         try:
             status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
-        except OSError as e:  # зависший вызов — это результат проверки, а не повод остановить сканер
+        except OSError as e:  # a hung call is a check result, not a reason to stop the scanner
             self.unanswered += 1
-            text = f"Нет ответа за {time.monotonic() - start:.0f} с: {e}"
-            if self.unanswered >= 2:  # а второй подряд — уже повод
+            text = f"No answer in {time.monotonic() - start:.0f} s: {e}"
+            if self.unanswered >= 2:  # but a second one in a row is
                 raise Hung(f"{method} {json.dumps(params or {}, ensure_ascii=False)[:300]}: {text}") from e
             return {"error": {"code": "silent", "message": text}}
         self.unanswered = 0
@@ -107,7 +107,7 @@ class Client:
 
     def open(self) -> dict[str, Any]:
         self.session = ""
-        r = self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "edt-mcp-map", "version": "1"}})
+        r = self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "edt-mcp-release-scan", "version": "1"}})
         self.post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
         self.tools = {t["name"]: t for t in self.rpc("tools/list").get("result", {}).get("tools", [])}
         return r.get("result", {})
@@ -115,11 +115,11 @@ class Client:
     def call(self, tool: str, args: dict[str, Any] | None = None, timeout: float | None = None, follow: bool = True) -> Answer:
         t = time.monotonic()
         a = Answer(self.rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout), 0)
-        while follow and a.error and BUSY.search(a.text) and time.monotonic() < t + 60:  # EDT пересчитывает модель и честно просит повторить
+        while follow and a.error and BUSY.search(a.text) and time.monotonic() < t + 60:  # EDT is recomputing the model and asks to retry
             time.sleep(0.4)
             a = Answer(self.rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout), 0)
         limit = t + (timeout or self.timeout)
-        while follow and not a.error and tool != "get_job_status" and time.monotonic() < limit:  # долгие операции отвечают номером задания
+        while follow and not a.error and tool != "get_job_status" and time.monotonic() < limit:  # long operations answer with a job id
             running = JOB.search(a.text) or (isinstance(a.data, dict) and a.data.get("status") == "running" and a.data.get("jobId"))
             m = JOB_ID.search(a.full())
             if not running or not m:

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: ["2.33.0 2.32.1", "2.33.0 2.33.0 a", "2.33.0 2.33.0 b", "2.33.0 2.33.0 c"]
+        pair: ["2.33.0 2.32.1", "2.33.0 2.33.0 a", "2.33.0 2.33.0 kill"]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -39,6 +39,9 @@ jobs:
           code=0
           start=$(date +%s)
           set -- ${{ matrix.pair }}
+          if [ "${3:-}" = kill ]; then
+            ( sleep 170; ps -eo pid,args | grep -E 'equinox\.launcher|/1cedt' | grep -v grep | tee -a killed.log; pkill -9 -f 'equinox\.launcher|/1cedt'; echo "killed at $(date +%T)" >> killed.log ) &
+          fi
           python3 tests/release_scan/scan.py --edt-version 2026.2 --java "$JAVA_HOME" --release "$1" --baseline "$2" 2>&1 | tee scan.log || code=$?
           code=${PIPESTATUS[0]}
           echo "exit=$code seconds=$(( $(date +%s) - start ))" | tee -a scan.log
@@ -50,8 +53,9 @@ jobs:
           name: scan-trial-${{ strategy.job-index }}
           path: |
             scan.log
+            killed.log
             tests/release_scan/results/
-            /tmp/edtmap-*/ws.log
+            /tmp/release-scan-*/ws.log
             tests/release_scan/cache/*.log
             tests/release_scan/cache/*/install.log
           if-no-files-found: warn

@@ -1,6 +1,6 @@
-"""Эталонная конфигурация 1С: одна модель, из которой собираются XML-выгрузка и ответы поддельной базы.
+"""The reference 1C configuration: one model that produces both the XML dump and the answers of a fake infobase.
 
-Всё, что проверяет сканер, известно заранее из этого файла. Имена вымышленные.
+Everything the scanner checks is known in advance from this file. The names are made up.
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ from typing import Any, NamedTuple
 
 
 class Kind(NamedTuple):
-    en: str      # тег XML и вид на английском
-    folder: str  # каталог выгрузки
-    ru: str      # вид на русском, как в полном имени
-    many: str    # коллекция метаданных
+    en: str      # XML tag and the English kind name
+    folder: str  # dump folder
+    ru: str      # the Russian kind name, as in a full name
+    many: str    # metadata collection
 
 
 KINDS = {k.en: k for k in (Kind(*x) for x in [
@@ -95,23 +95,23 @@ def items(tag: str, values: list[str], item: str = "xr:Item") -> str:
 
 
 class Obj:
-    """Объект конфигурации: из него собираются XML выгрузки и ожидаемые ответы."""
+    """A configuration object: the dump XML and the expected answers are built from it."""
 
     def __init__(self, kind: str, name: str, syn: str = "", **kw: Any):
         self.kind, self.name, self.syn = kind, name, syn or name
-        self.attrs: list[tuple] = kw.get("attrs", [])       # (имя, синоним, типы)
+        self.attrs: list[tuple] = kw.get("attrs", [])       # (name, synonym, types)
         self.dims: list[tuple] = kw.get("dims", [])
         self.res: list[tuple] = kw.get("res", [])
-        self.tabs: list[tuple] = kw.get("tabs", [])         # (имя, [реквизиты])
-        self.values: list[tuple] = kw.get("values", [])     # (имя, синоним)
+        self.tabs: list[tuple] = kw.get("tabs", [])         # (name, [attributes])
+        self.values: list[tuple] = kw.get("values", [])     # (name, synonym)
         self.types: list[str] = kw.get("types", [])
-        self.forms: dict[str, str] = kw.get("forms", {})    # имя → Form.xml
+        self.forms: dict[str, str] = kw.get("forms", {})    # name → Form.xml
         self.templates: list[str] = kw.get("templates", [])
         self.commands: list[str] = kw.get("commands", [])
-        self.modules: dict[str, str] = kw.get("modules", {})  # путь внутри каталога объекта → текст
+        self.modules: dict[str, str] = kw.get("modules", {})  # path inside the object folder → text
         self.props: str = kw.get("props", "")
-        self.kids: str = kw.get("kids", "")                 # дочерние узлы особых видов
-        self.extra: dict[str, str | bytes] = kw.get("extra", {})    # прочие файлы объекта
+        self.kids: str = kw.get("kids", "")                 # child nodes of special kinds
+        self.extra: dict[str, str | bytes] = kw.get("extra", {})    # other files of the object
 
     @property
     def ru(self) -> str:
@@ -122,7 +122,7 @@ class Obj:
         return f"{KINDS[self.kind].folder}/{self.name}"
 
 
-# ─────────────────────────────── тексты модулей ─────────────────────────────
+# ─────────────────────────────── module texts ─────────────────────────────
 
 M_ORDERS = '''// Рассчитывает сумму строки заказа покупателя.
 Функция РассчитатьСумму(Цена, Количество) Экспорт
@@ -210,7 +210,7 @@ M_PRICES = '''#Область ПрограммныйИнтерфейс
 
 #КонецОбласти
 '''
-# Кто и как вызывает Цены.Пересчитать. Имя метода говорит, каким способом.
+# Who calls Цены.Пересчитать and how. The method name tells which way it is called.
 M_CALLS = '''Процедура Прямо() Экспорт
 	Цены.Пересчитать();
 КонецПроцедуры
@@ -244,7 +244,7 @@ M_CALLS = '''Процедура Прямо() Экспорт
 '''
 M_LONG = "Процедура ЗаполнитьТаблицу(Таблица) Экспорт\n#Область Колонки\n" + "".join(f"\tТаблица.Колонка{i} = {i};\n" for i in range(1300)) + "#КонецОбласти\nКонецПроцедуры\n"
 
-# Особые случаи разбора модулей: русские и английские слова, препроцессор, строки, комментарии, CRLF, BOM.
+# Special cases of module parsing: Russian and English keywords, preprocessor, strings, comments, CRLF, BOM.
 M_TRICKY = '''#Область Публичные
 
 &НаСервере
@@ -284,7 +284,7 @@ EndProcedure
 
 
 def marker(path: str) -> str:
-    """Уникальное слово модуля: по нему видно, что модуль попал в индекс под своим именем."""
+    """A word unique to the module: it shows that the module got into the index under its own name."""
     return "Маркер" + uuid(path)[:8]
 
 
@@ -292,7 +292,7 @@ def plain(path: str, body: str = "") -> str:
     return f"// Модуль {path}\nПроцедура {marker(path)}() Экспорт\n\tСообщить(\"{path}\");\n{body}КонецПроцедуры\n"
 
 
-# ─────────────────────────────── формы ───────────────────────────────────────
+# ─────────────────────────────── forms ───────────────────────────────────────
 
 FORM_NS = ('xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
            'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" version="2.17"')
@@ -306,7 +306,7 @@ def form(title: str = "", body: str = "", events: str = "", attributes: str = ""
 
 
 class FormBuilder:
-    """Элементы формы вместе с контекстными меню и подсказками, как их всегда выгружает Конфигуратор."""
+    """Form items together with context menus and tooltips, the way Designer always dumps them."""
 
     def __init__(self) -> None:
         self.n = 0
@@ -401,7 +401,7 @@ def simple_form(name: str) -> str:
     return form("Форма " + name, FormBuilder().field("InputField", "Поле" + name, "Значение"), '<Event name="OnOpen">ПриОткрытии</Event>', '<Attribute name="Значение" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>')
 
 
-# ─────────────────────────────── объекты ─────────────────────────────────────
+# ─────────────────────────────── objects ─────────────────────────────────────
 
 def ref(kind: str, name: str) -> str:
     return f"cfg:{kind}Ref.{name}"
@@ -552,7 +552,7 @@ OBJECTS: list[Obj] = [
 ]
 BY_NAME = {(o.kind, o.name): o for o in OBJECTS}
 
-# Подсистемы: (имя, синоним, состав, вложенные)
+# Subsystems: (name, synonym, content, nested)
 SUBSYSTEMS: list[tuple] = [
     ("Продажи", "Продажи и клиенты", ["Document.ЗаказПокупателя", "Catalog.Контрагенты", "Catalog.Номенклатура", "CommonModule.РаботаСЗаказами"], [
         ("Розница", "Розничная торговля", ["Catalog.Контрагенты", "Catalog.Склады"], [("Касса", "Касса", ["Document.Оплата"], [])]),
@@ -565,9 +565,9 @@ CONFIG = {"name": "ПроверочнаяКонфигурация", "syn": "Пр
 CONFIG_MODULES = {"Ext/SessionModule.bsl": "", "Ext/ManagedApplicationModule.bsl": "", "Ext/ExternalConnectionModule.bsl": "", "Ext/OrdinaryApplicationModule.bsl": ""}
 
 
-# ─────────────────────────────── выгрузка ─────────────────────────────────────
+# ─────────────────────────────── dump ─────────────────────────────────────
 
-# Свойства, которые Конфигуратор выгружает всегда.
+# Properties that Designer always dumps.
 _NUMBER = {"NumberType": "String", "NumberLength": "9", "NumberAllowedLength": "Variable", "NumberPeriodicity": "Year", "CheckUnique": "true", "Autonumbering": "true"}
 _CODE = {"CodeLength": "9", "CodeAllowedLength": "Variable", "DescriptionLength": "100", "CheckUnique": "true", "Autonumbering": "true"}
 DEFAULTS: dict[str, dict[str, str]] = {
@@ -644,7 +644,7 @@ def configuration_xml(objects: list[Obj], subsystems: list[tuple], conf: dict[st
 
 
 def dump_files() -> dict[str, str | bytes]:
-    """Все файлы основной эталонной выгрузки: {путь: текст}."""
+    """All files of the main reference dump: {path: text}."""
     out = {"Configuration.xml": configuration_xml(OBJECTS, SUBSYSTEMS)}
     for o in OBJECTS:
         out |= object_files(o)
@@ -662,7 +662,7 @@ TYPE_RU = {STR: "Строка", NUM: "Число", "xs:boolean": "Булево",
 
 
 def ru_type(types: str | list[str]) -> str:
-    """Как ПредставлениеОписанияТипов в расширении: полные имена через запятую."""
+    """Like ПредставлениеОписанияТипов in the extension: full names separated by commas."""
     out = []
     for t in [types] if isinstance(types, str) else types:
         if t.startswith("cfg:") and "Ref." in t:
@@ -673,7 +673,7 @@ def ru_type(types: str | list[str]) -> str:
     return ", ".join(out)
 
 
-# ─────────────────────────────── расширение ───────────────────────────────────
+# ─────────────────────────────── extension ───────────────────────────────────
 
 EXT_CONF = {"name": "Доработки", "syn": "Доработки", "version": "1.0.1", "vendor": "Пример"}
 EXT_MORE = ("<ObjectBelonging>Adopted</ObjectBelonging><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>"
@@ -705,10 +705,10 @@ def extension_files(prefix: str = "") -> dict[str, str]:
 TAGS = "assignments:\n  Catalog.Контрагенты:\n    - Важное\n  Document.ЗаказПокупателя:\n    - Важное\n    - Продажи\ntags:\n  - color: '#FF0000'\n    description: Проверить первым\n    name: Важное\n  - color: '#0066FF'\n    description: ''\n    name: Продажи\n"
 
 
-# ─────────────────────────────── журналы ──────────────────────────────────────
+# ─────────────────────────────── logs ──────────────────────────────────────
 
 def event_log() -> dict[str, bytes]:
-    """Журнал регистрации в текстовом формате: пять записей."""
+    """The event log in the text format: five records."""
     lgf = """1CV8LOG(ver 2.0)
 8a3c1d5e-0000-4000-8000-000000000001
 
@@ -731,7 +731,7 @@ def event_log() -> dict[str, bytes]:
 
 
 def tech_log() -> dict[str, bytes]:
-    """Технологический журнал в JSON: вызов, запрос, исключение, ожидание и взаимоблокировка."""
+    """The technological log in JSON: a call, a query, an exception, a lock wait and a deadlock."""
     who = {"process": "rphost", "p:processName": "Demo"}
     events = [("2026-07-05T14:30:00.100001", "CALL", 0, 1500000, {"SessionID": "5", "Usr": "Иванов", "Context": "ОбщийМодуль.Цены.Модуль : 11 : Возврат Курс(\"USD\");", "Method": "Пересчитать", "Memory": "1024"}),
               ("2026-07-05T14:30:01.200002", "DBMSSQL", 4, 900000, {"SessionID": "5", "Usr": "Иванов", "Sql": "SELECT T1._Code FROM _Reference5 T1 WHERE T1._Fld1 = ?", "Rows": "10", "Context": "ОбщийМодуль.Запуск.Модуль : 2"}),
@@ -740,3 +740,11 @@ def tech_log() -> dict[str, bytes]:
               ("2026-07-05T14:32:03.300003", "TDEADLOCK", 3, 0, {"SessionID": "6", "Usr": "Петров", "DeadlockConnectionIntersections": "12 14 AccumRg5.DIMS Exclusive", "Context": "Документ.ЗаказПокупателя.МодульОбъекта : 2"})]
     lines = "\n".join(json.dumps({"ts": t, "duration": str(d), "name": n, "depth": str(k), **who, **p}, ensure_ascii=False) for t, n, k, d, p in events)
     return {"tj/rphost_100/26070514.log": ("\ufeff" + lines + "\n").encode("utf-8")}
+
+
+# Configuration.xml of a dump in an older format: import must explain that it cannot read it.
+OLD_DUMP = '''<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.4">
+<Configuration uuid="f0258b66-8568-4c11-3bad-94d91b8fa02a"><InternalInfo/><Properties><Name>Demo</Name><Synonym/><Comment/><ScriptVariant>Russian</ScriptVariant><CompatibilityMode>Version8_3_10</CompatibilityMode></Properties><ChildObjects/></Configuration>
+</MetaDataObject>
+'''

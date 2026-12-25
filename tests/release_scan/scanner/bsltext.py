@@ -1,4 +1,4 @@
-"""Независимый разбор модуля: с ним сверяются карта файла, граф и ссылки."""
+"""Independent module parser: the file outline, call graph and references are compared with it."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ DECL = re.compile(r"(?im)^[ \t\ufeff]*(?:Асинх[ \t]+|Async[ \t]+)?(Проц
 
 
 def strip(t: str) -> str:
-    """Строки и комментарии заменены пробелами той же длины."""
+    """Strings and comments are replaced with spaces of the same length."""
     out, i, n, instr = list(t), 0, len(t), False
     while i < n:
         c = t[i]

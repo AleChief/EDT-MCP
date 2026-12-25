@@ -1,4 +1,4 @@
-"""Что останавливает выпуск, а что нет. Без EDT и сети: python -m unittest discover tests/release_scan"""
+"""What stops a release and what does not. No EDT or network needed: python -m unittest discover tests/release_scan"""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import copy
 import unittest
 
 import scan
-from edtmap import report
-from edtmap.client import Answer
-from edtmap.lab import fields, shape
+from scanner import report
+from scanner.client import Answer
+from scanner.lab import fields, shape
 
 
 def check(cid: str, status: str = "pass", **kw) -> dict:
@@ -68,14 +68,14 @@ class Stops(unittest.TestCase):
     def test_type_and_required(self) -> None:
         self.new["schema"]["t"]["params"]["tz"]["type"] = "integer"
         self.new["schema"]["t"]["required"].append("tz")
-        self.assertEqual(self.why(), {"schema.t.tz": "изменилось: тип; стал обязательным"})
+        self.assertEqual(self.why(), {"schema.t.tz": "changed: type; became required"})
 
     def test_enum(self) -> None:
         was, now = (r["schema"]["t"]["params"]["tz"] for r in (self.old, self.new))
         was["enum"], now["enum"] = ["a", "b"], ["a", "b", "c"]
-        self.assertEqual(self.why(), {}, "новое значение никому не мешает")
+        self.assertEqual(self.why(), {}, "a new value does no harm")
         now["enum"] = ["a"]
-        self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: b"})
+        self.assertEqual(self.why(), {"schema.t.tz": "no longer accepts: b"})
 
     def test_tool_gone(self) -> None:
         self.new["schema"] = {}
@@ -97,10 +97,10 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {})
 
     def test_step_broken_by_answer(self) -> None:
-        self.new["checks"].append(check("scanner.ответы.3", **CRASH))
-        self.assertEqual(set(self.why()), {"scanner.ответы.3"})
-        self.old["checks"].append(check("scanner.ответы.3", **CRASH))
-        self.assertEqual(self.why(), {}, "сломан и на прошлой версии: дело в сканере")
+        self.new["checks"].append(check("scanner.answers.3", **CRASH))
+        self.assertEqual(set(self.why()), {"scanner.answers.3"})
+        self.old["checks"].append(check("scanner.answers.3", **CRASH))
+        self.assertEqual(self.why(), {}, "broken on the previous version too: the scanner is at fault")
 
     def test_server_down_stops_without_naming_every_lost_check(self) -> None:
         self.new["checks"] = [check("server.hung", "fail")]
@@ -110,10 +110,10 @@ class Stops(unittest.TestCase):
     def test_accepted(self) -> None:
         del self.new["schema"]["t"]["params"]["tz"]
         self.drop("t.tz.type")
-        entry = {"id": "schema.t.tz", "baseline": "1.0.0", "reason": "не нужен"}
+        entry = {"id": "schema.t.tz", "baseline": "1.0.0", "reason": "not needed"}
         self.assertEqual(self.why((entry,)), {})
-        self.assertEqual(self.new["verdict"]["accepted"], {"schema.t.tz": "не нужен"})
-        self.assertEqual(set(self.why(({**entry, "baseline": "0.9.0"},))), {"schema.t.tz"}, "запись для другой версии")
+        self.assertEqual(self.new["verdict"]["accepted"], {"schema.t.tz": "not needed"})
+        self.assertEqual(set(self.why(({**entry, "baseline": "0.9.0"},))), {"schema.t.tz"}, "an entry for another version")
 
 
 class TwoRuns(unittest.TestCase):
@@ -131,7 +131,7 @@ class TwoRuns(unittest.TestCase):
 
     def test_broken_once_takes_checks_from_second_run(self) -> None:
         old = rep("1.0.0", check("a"), check("b"))
-        one, two = rep("1.1.0", check("scanner.ответы.3", **CRASH)), rep("1.1.0", check("a"), check("b"))
+        one, two = rep("1.1.0", check("scanner.answers.3", **CRASH)), rep("1.1.0", check("a"), check("b"))
         report.confirm(one, two)
         self.assertEqual(scan.stops(one, old, report.compare(one, old), [])[1], {})
 
@@ -153,7 +153,7 @@ class Shape(unittest.TestCase):
 
     def test_markdown(self) -> None:
         text = "---\ntool: t\nstatus: success\n---\n# Catalog.Products\n\n## Attributes\n\n| Name | Type |\n|---|---|\n| Code | String |\n\n```\n## not a heading\n```\n"
-        self.assertEqual(shape(self.answer(text)), ["раздел «*»", "раздел «Attributes»", "столбец «Name»", "столбец «Type»", "шапка status", "шапка tool"])
+        self.assertEqual(shape(self.answer(text)), ["column 'Name'", "column 'Type'", "header status", "header tool", "section '*'", "section 'Attributes'"])
 
 
 if __name__ == "__main__":

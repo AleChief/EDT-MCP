@@ -1,4 +1,4 @@
-"""Вызовы к запущенной EDT и запись результатов проверок."""
+"""Calls to the running EDT and recording of check results."""
 
 from __future__ import annotations
 
@@ -12,17 +12,17 @@ from .client import Answer, Client
 from .names import adapt
 from .units import READS
 
-AREAS = {"tool": "Инструмент", "param": "Параметр", "answer": "Формирование ответа", "index": "Свежесть ответа", "contract": "Протокол", "source": "Исходный код", "edit": "Запись в проект"}
-# Откуда инструмент берёт данные. На карте это последняя колонка.
+AREAS = {"tool": "Tool", "param": "Parameter", "answer": "Answer content", "index": "Answer freshness", "contract": "Protocol", "source": "Source code", "edit": "Writing to the project"}
+# Where a tool takes its data from. This is the last column in the report.
 SOURCES = {
-    "Модель метаданных": "Объекты конфигурации в памяти EDT (BM), прочитанные из файлов .mdo", "Формы и макеты": "Form.form, Template.mxlx, Template.txt, картинки", "Модули BSL": "Тексты модулей и их разбор в EDT",
-    "Индекс ссылок": "Индекс Eclipse: где используется объект или метод", "Проверки EDT": "Маркеры ошибок, правила и их настройки", "Каталог платформы": "Типы, методы и функции платформы внутри EDT",
-    "Схемы СКД": "Template.dcs и динамические списки", "Файлы проекта": "Каталог проекта на диске: запись и чтение .mdo, .bsl, XML", "Git": "Репозиторий проекта и сравнение версий", "Рабочая область": "Список проектов, задания, диалоги, настройки EDT",
-    "Семантический индекс": "Поиск методов по смыслу и по словам", "Журналы и замеры": "Журнал регистрации, технологический журнал, замеры производительности", "Информационная база": "Приложения, запуск, отладка: нужна платформа 1С",
+    "Metadata model": "Configuration objects in EDT memory (BM), read from .mdo files", "Forms and templates": "Form.form, Template.mxlx, Template.txt, pictures", "BSL modules": "Module texts and their parsing in EDT",
+    "Reference index": "Eclipse index: where an object or a method is used", "EDT checks": "Error markers, rules and their settings", "Platform catalog": "Platform types, methods and functions inside EDT",
+    "DCS schemas": "Template.dcs and dynamic lists", "Project files": "Project folder on disk: writing and reading .mdo, .bsl, XML", "Git": "Project repository and version comparison", "Workspace": "Project list, jobs, dialogs, EDT settings",
+    "Semantic index": "Search for methods by meaning and by words", "Logs and measurements": "Event log, technological log, performance measurements", "Infobase": "Applications, launch, debugging: the 1C platform is required",
 }
-NOISE = [(re.compile(r'[^\s"`(]*edtmap-\w+[/\\]+ws-files'), "scan"), (re.compile(r'[^\s"`(]*edtmap-\w+[/\\]+ws-home'), "~"), (re.compile(r'[^\s"`(]*edtmap-\w+[/\\]+ws\b'), "<рабочая область>"),
-         (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"), (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[.\dZ+:]*"), "<время>"), (re.compile(r"(elapsed|durationMs|startedAtMs|elapsedMs|timestampMs)\W+[\d.]+( s)?"), r"\1 <…>"),
-         (re.compile(r"cmp-[\w-]+"), "<сравнение>"), (re.compile(r'"(breakpointId|nodeId)": \d+'), r'"\1": <…>'), (re.compile(r"\b(contentHash|hash)\W+[0-9a-f]{12,}"), r"\1 <…>")]
+NOISE = [(re.compile(r'[^\s"`(]*release-scan-\w+[/\\]+ws-files'), "scan"), (re.compile(r'[^\s"`(]*release-scan-\w+[/\\]+ws-home'), "~"), (re.compile(r'[^\s"`(]*release-scan-\w+[/\\]+ws\b'), "<workspace>"),
+         (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"), (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[.\dZ+:]*"), "<time>"), (re.compile(r"(elapsed|durationMs|startedAtMs|elapsedMs|timestampMs)\W+[\d.]+( s)?"), r"\1 <…>"),
+         (re.compile(r"cmp-[\w-]+"), "<comparison>"), (re.compile(r'"(breakpointId|nodeId)": \d+'), r'"\1": <…>'), (re.compile(r"\b(contentHash|hash)\W+[0-9a-f]{12,}"), r"\1 <…>")]
 
 
 def norm(text: str) -> str:
@@ -34,7 +34,7 @@ def norm(text: str) -> str:
 class Lab:
     def __init__(self, client: Client, known: list[dict[str, Any]], pages: dict[str, Any] | None = None):
         self.c, self.known = client, known
-        self.root = ""  # полный путь папки scan для выпусков, где разрешённые папки ещё не имеют имён
+        self.root = ""  # full path of the scan folder for releases where allowed folders have no names yet
         self.schema: dict[str, dict] = {}
         for n, t in client.tools.items():
             s = t.get("inputSchema", {})
@@ -56,7 +56,7 @@ class Lab:
         return self.schema[tool]["params"]
 
     def call(self, tool: str, args: dict[str, Any] | None = None, keep: bool = False, again: bool = False, timeout: float = 90, follow: bool = True) -> Answer:
-        """Вызов инструмента. Одинаковые читающие вызовы не повторяются, если не просить again."""
+        """Call a tool. Identical reading calls are not repeated unless again is set."""
         args = args or {}
         key = f"{tool} {json.dumps(args, ensure_ascii=False, sort_keys=True)}"
         if key in self.calls and not again:
@@ -109,16 +109,16 @@ class Lab:
         return ok
 
     def try_(self, cid: str, title: str, test: Any, a: Answer, **kw: Any) -> bool:
-        """Проверка с защитой: неожиданный вид ответа — это сбой, а не остановка сканера."""
+        """A guarded check: an unexpected kind of answer is a failure, not a reason to stop the scanner."""
         try:
             ok, note = bool(test(a)), ""
         except Exception as e:  # noqa: BLE001
-            ok, note = False, f"Ответ не того вида, что раньше: {type(e).__name__} {e}"
+            ok, note = False, f"The answer is not of the same kind as before: {type(e).__name__} {e}"
         return bool(self.add(cid, title, ok, call=a, note=note, **kw))
 
 
 def fields(o: Any, at: str = "") -> set[str]:
-    """Пути полей JSON: items[].name. Ключ, который сам данные (имя объекта), записан как «*»."""
+    """JSON field paths: items[].name. A key that is itself data (an object name) is written as '*'."""
     if isinstance(o, list):
         return {p for v in o for p in fields(v, at + "[]")}
     out: set[str] = set()
@@ -130,8 +130,8 @@ def fields(o: Any, at: str = "") -> set[str]:
 
 
 def shape(a: Answer) -> list[str]:
-    """Из чего состоит удачный ответ: поля JSON и шапки, разделы и столбцы таблиц Markdown.
-    Раздел с именем объекта (Catalog.Products) или с кодом — это данные, он записан как «*»."""
+    """What a successful answer consists of: JSON fields and Markdown headers, sections and table columns.
+    A section with an object name (Catalog.Products) or with code is data, it is written as '*'."""
     data = a.data
     if data is None and a.text.lstrip().startswith(("{", "[")):
         try:
@@ -142,12 +142,12 @@ def shape(a: Answer) -> list[str]:
     text = a.text
     head = re.match(r"---\n(.*?)\n---\n", text, re.S)
     if head:
-        out |= {f"шапка {k}" for k in re.findall(r"^([A-Za-z_]\w*):", head.group(1), re.M)}
+        out |= {f"header {k}" for k in re.findall(r"^([A-Za-z_]\w*):", head.group(1), re.M)}
     text = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
     for t in re.findall(r"^#{1,6} (.+?)\s*$", text, re.M):
-        out.add("раздел «*»" if re.search(r"\w+\.\w+|`|\d", t) else f"раздел «{t}»")
+        out.add("section '*'" if re.search(r"\w+\.\w+|`|\d", t) else f"section '{t}'")
     for row in re.findall(r"^\|(.+)\|\n\|[ :|-]+\|$", text, re.M):
-        out |= {f"столбец «{c.strip()}»" for c in row.split("|")}
+        out |= {f"column '{c.strip()}'" for c in row.split("|")}
     return sorted(out)
 
 
@@ -155,6 +155,6 @@ def short(a: Answer, limit: int = 1500) -> str:
     t = a.text
     if a.data is not None and (t.startswith("OK - ") or t.lstrip().startswith("{") or not t):
         t = json.dumps(a.data, ensure_ascii=False)
-    t = ("[отказ] " if a.error else "") + (t or ("изображение" if a.image else "пустой ответ"))
-    t = re.sub(r"[^\s`\"']*edtmap-[\w-]+", "<врем>", t)
-    return t if len(t) <= limit else t[:limit] + f" … (всего {len(t)} знаков)"
+    t = ("[refused] " if a.error else "") + (t or ("image" if a.image else "empty answer"))
+    t = re.sub(r"[^\s`\"']*release-scan-[\w-]+", "<temp>", t)
+    return t if len(t) <= limit else t[:limit] + f" … ({len(t)} characters in total)"

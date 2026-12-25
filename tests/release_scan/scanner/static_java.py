@@ -1,4 +1,4 @@
-"""Где в исходниках плагина живёт каждый инструмент, его параметры и справка."""
+"""Where each tool, its parameters and its guide live in the plugin sources."""
 
 from __future__ import annotations
 

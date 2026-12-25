@@ -1,4 +1,4 @@
-"""Запуск своей EDT на отдельной рабочей области. Рабочие области и настройки пользователя не затрагиваются."""
+"""Starts its own EDT on a separate workspace. The user's workspaces and settings are not touched."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 from .client import OPENER, Client
 
 WIN = platform.system() == "Windows"
-# То же, что в 1cedt.ini: без этих ключей индекс EDT не строится. Нужны, только если EDT собрана поверх обычного Eclipse.
+# Same as in 1cedt.ini: without these options the EDT index is not built. Needed only if EDT is built on top of plain Eclipse.
 OPENS = ["java.lang", "java.lang.constant", "java.lang.ref", "java.nio", "java.time", "java.net"]
 VMARGS = ["-Xmx4g", "-XX:-OmitStackTraceInFastThrow", "-Dorg.osgi.framework.bundle.parent=ext", "-Dosgi.module.lock.timeout=240", "-Dlog4j.formatMsgNoLookups=true", "-Dlog4j2.formatMsgNoLookups=true",
           "--add-modules=ALL-SYSTEM", *[f"--add-opens=java.base/{p}=ALL-UNNAMED" for p in OPENS], "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"]
@@ -24,15 +24,15 @@ PREFS = "eclipse.preferences.version=1\nmcpDisabledTools=ask_workmate\nmcpToolPr
 
 
 class NoServer(Exception):
-    """EDT не подняла сервер MCP: это сбой проверяемой сборки, а не сканера."""
+    """EDT did not start the MCP server: a failure of the build under test, not of the scanner."""
 
 
 def launcher(home: Path) -> Path:
-    """Программа запуска внутри каталога EDT."""
+    """The launcher inside the EDT folder."""
     for name in ("1cedt.exe", "eclipsec.exe", "eclipse.exe") if WIN else ("1cedt", "eclipse", "Contents/MacOS/1cedt", "1cedt.app/Contents/MacOS/1cedt"):
         if (home / name).is_file():
             return home / name
-    raise SystemExit(f"В {home} нет 1cedt или eclipse. Укажите каталог, где лежит сама программа.")
+    raise SystemExit(f"No 1cedt or eclipse in {home}. Specify the folder that contains the program itself.")
 
 
 def free_port() -> int:
@@ -44,7 +44,7 @@ def free_port() -> int:
 class Edt:
     def __init__(self, home: Path, ws: Path, java: Path | None = None):
         self.home, self.ws, self.port, self.log = home, ws, free_port(), ws.parent / (ws.name + ".log")
-        self.files = ws.parent / (ws.name + "-files")  # разрешённая папка «scan»: выгрузки, журналы, репозиторий
+        self.files = ws.parent / (ws.name + "-files")  # the allowed folder 'scan': dumps, logs, repository
         self.files.mkdir(parents=True, exist_ok=True)
         prefs = ws / ".metadata/.plugins/org.eclipse.core.runtime/.settings"
         prefs.mkdir(parents=True, exist_ok=True)
@@ -54,16 +54,16 @@ class Edt:
         if exe.name.startswith("eclipse"):
             cmd += ["-vmargs", *VMARGS, f"-Dosgi.requiredJavaVersion={25 if java else 21}"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("EDT_MCP_")}
-        # свой домашний каталог: список баз 1С и настройки пользователя не затрагиваются
+        # its own home folder: the user's 1C infobase list and settings are not touched
         box = ws.parent / (ws.name + "-home")
         box.mkdir(exist_ok=True)
         env.update({k: str(box) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")}, JAVA_TOOL_OPTIONS=(env.get("JAVA_TOOL_OPTIONS", "") + f" -Duser.home={box}").strip())
         env.update(EDT_MCP_AUTO_START="true", EDT_MCP_PORT=str(self.port), EDT_MCP_DESTRUCTIVE_CONSENT="allow", EDT_MCP_SEMANTIC_PROVIDER="none", EDT_MCP_PROGRESSIVE_DISCLOSURE="false", EDT_MCP_ALLOWED_ROOTS=f"scan={self.files}")
         if platform.system() == "Linux":
-            env.update(LANG="C.UTF-8", LC_ALL="C.UTF-8")  # иначе Java не откроет файлы с русскими именами
+            env.update(LANG="C.UTF-8", LC_ALL="C.UTF-8")  # otherwise Java cannot open files with Russian names
             if not env.get("DISPLAY"):
                 if not shutil.which("xvfb-run"):
-                    raise SystemExit("Нет экрана и нет xvfb-run: установите пакет xvfb.")
+                    raise SystemExit("No display and no xvfb-run: install the xvfb package.")
                 cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", *cmd]
         with open(self.log, "wb") as out:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env, cwd=box, start_new_session=not WIN)
@@ -84,7 +84,7 @@ class Edt:
             time.sleep(0.5)
         tail = self.log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
         self.stop()
-        raise NoServer("EDT не подняла сервер MCP. Проверьте, что плагин EDT MCP Server установлен. Конец журнала:\n" + "\n".join(tail))
+        raise NoServer("EDT did not start the MCP server. Check that the EDT MCP Server plugin is installed. End of the log:\n" + "\n".join(tail))
 
     def alive(self) -> bool:
         try:
@@ -94,7 +94,7 @@ class Edt:
             return False
 
     def errors(self) -> list[str]:
-        """Исключения внутри самого плагина из журнала EDT."""
+        """Exceptions inside the plugin itself, from the EDT log."""
         text = (self.ws / ".metadata/.log")
         body = text.read_text(encoding="utf-8", errors="replace") if text.is_file() else ""
         out = []
@@ -108,7 +108,7 @@ class Edt:
     def stop(self) -> None:
         if WIN:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True)
-        else:  # вся группа: EDT, её Java и виртуальный экран
+        else:  # the whole group: EDT, its Java and the virtual display
             for sig, seconds in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
                 try:
                     os.killpg(self.proc.pid, sig)

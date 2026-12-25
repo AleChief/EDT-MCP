@@ -1,4 +1,4 @@
-"""Адреса модулей и объектов: старые выпуски принимали пути к файлам, новые — fqn и moduleType."""
+"""Module and object addresses: old releases took file paths, new ones take fqn and moduleType."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ PATH = re.compile(r"(?:src/)?(?:" + "|".join(FOLDER) + r"|Configuration)/[^\s|`\
 
 
 def address(path: str) -> str:
-    """CommonModules/Цены/Module.bsl → «CommonModule.Цены Module»."""
+    """CommonModules/Цены/Module.bsl → 'CommonModule.Цены Module'."""
     parts = path.removeprefix("src/").split("/")
     kind = parts[-1].removesuffix(".bsl")
     if parts[0] == "Configuration":
@@ -25,7 +25,7 @@ def address(path: str) -> str:
 
 
 def file(fqn: str, kind: str = "Module") -> str:
-    """Обратно: адрес модуля → путь внутри src."""
+    """The reverse: module address → path inside src."""
     if fqn == "Configuration":
         return f"Configuration/{kind}.bsl"
     p = fqn.split(".")
@@ -39,7 +39,7 @@ SAME = {"get_form_layout_snapshot": "formPath", "get_form_screenshot": "formPath
 
 
 def adapt(tool: str, args: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
-    """Аргументы новой схемы, переписанные под старую, если в ней ещё были пути."""
+    """Arguments of the new schema rewritten for the old one if it still used paths."""
     if "fqn" in args and "fqn" not in props:
         args = dict(args)
         fqn, kind = args.pop("fqn"), args.pop("moduleType", None)
@@ -63,6 +63,6 @@ def adapt(tool: str, args: dict[str, Any], props: dict[str, Any]) -> dict[str, A
 
 
 def of_dump(path: str) -> str:
-    """Путь модуля в выгрузке XML → адрес: Documents/X/Forms/F/Ext/Form/Module.bsl → «Document.X.Form.F Module»."""
+    """Module path in the XML dump → address: Documents/X/Forms/F/Ext/Form/Module.bsl → 'Document.X.Form.F Module'."""
     p = path.replace("Ext/", "").replace("/Form/Module", "/Module")
     return address(p if "/" in p else "Configuration/" + p)
