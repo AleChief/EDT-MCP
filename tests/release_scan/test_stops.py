@@ -175,6 +175,30 @@ class TwoRuns(unittest.TestCase):
         self.assertEqual((down, why), (["server.alive"], {}))
 
 
+class Retry(unittest.TestCase):
+    """Every reason to stop is confirmed by the second run."""
+
+    def test_a_parameter_missing_from_tools_list_once_does_not_stop(self) -> None:
+        base = rep("1.0.0", check("import.demo"))
+        first, again = rep("1.1.0", check("import.demo")), rep("1.1.0", check("import.demo"))
+        del first["schema"]["t"]["params"]["tz"]
+        self.assertIn("schema.t.tz", scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1])
+        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}))
+
+    def test_a_check_that_passed_and_then_was_skipped_twice_stops(self) -> None:
+        base = rep("1.0.0", check("import.demo"), check("a"))
+        first = rep("1.1.0", check("import.demo"), check("a", "skip"))
+        self.assertIn("a", scan.recheck(copy.deepcopy(first), base, [], lambda: copy.deepcopy(first))[3])
+        again = rep("1.1.0", check("import.demo"), check("a"))
+        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}), "skipped once and passed once: flaky")
+
+    def test_a_field_that_moved_to_another_answer_of_the_tool_is_not_lost(self) -> None:
+        old, new = rep("1.0.0"), rep("1.1.0")
+        for r, (one, two) in ((old, (["rows"], [])), (new, ([], ["rows"]))):
+            r["answers"] = {"t {a}": {"tool": "t", "args": {}, "answer": "", "fields": one}, "t {b}": {"tool": "t", "args": {}, "answer": "", "fields": two}}
+        self.assertEqual(report.lost_fields(old, new), [])
+
+
 class Step(unittest.TestCase):
     class Lab:
         def __init__(self) -> None:

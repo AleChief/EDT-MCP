@@ -138,6 +138,7 @@ if(good.length&&state.show.has('ok')){const d=h('details',{},h('summary',{},glyp
 const connectedTables=n=>Object.keys((T[n]||{}).tables||{});
 function boardView(){
   if(!state.sel||(!toolChecks[state.sel]&&!tableChecks[state.sel])){const rank=n=>{const w=sum(toolChecks[n]);return ORDER.indexOf(w)*10+Math.min(9,...toolChecks[n].filter(c=>c.st===w).map(c=>SEV.indexOf(c.sev)))};state.sel=[...names].sort((a,b)=>rank(a)-rank(b)||fails(toolChecks[b])-fails(toolChecks[a]))[0]}
+  if(!state.sel)return[h('p',{},'No tool answered, so there is nothing to show here. The header above says why.')];
   const isTool=!!toolChecks[state.sel],sel=state.sel,q=state.q.toLowerCase();
   const reads=isTool?new Set(connectedTables(sel)):new Set([sel]);
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('aria-hidden','true');

@@ -45,8 +45,9 @@ A check that the previous release passed and that now cannot read its answer cou
 that the scanner cannot read is a regression too. With nothing to compare, it is a gap (code 3).
 
 Every problem that would stop the release is confirmed by a second run of the same build. Some checks depend on
-timing, and a problem that does not repeat is reported but does not stop the release. A server crash stops the
-release even if it happened once.
+timing, and a problem that does not repeat is reported but does not stop the release. This covers every kind of
+problem: a failed check, a check that passed before and now did not run or was skipped, a lost part of an answer, and
+a tool or parameter missing from `tools/list`. A server crash stops the release even if it happened once.
 
 ## When a change is intended
 

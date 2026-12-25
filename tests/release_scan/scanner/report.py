@@ -71,7 +71,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
                            "regressed": [i for i, c in b.items() if failed(c) and i in a and a[i]["status"] == "pass"],
                            "appeared": [i for i, c in b.items() if failed(c) and i not in a],
                            "fixed": [i for i, c in a.items() if failed(c) and i in b and b[i]["status"] == "pass"],
-                           "gone": [i for i, c in a.items() if c["status"] == "pass" and i not in b]}
+                           "gone": [i for i, c in a.items() if c["status"] == "pass" and (i not in b or b[i]["status"] == "skip")]}
     schema = []
     for t in sorted(set(old["schema"]) | set(new["schema"])):
         x, y = old["schema"].get(t), new["schema"].get(t)
@@ -99,8 +99,8 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     # The cause is already named in schema, so the checks themselves are not listed separately.
     whole = {s["tool"] for s in schema if s["bad"] and ("param" not in s or s["param"] in new["schema"][s["tool"]]["required"])}
     changed = {(s["tool"], s["param"]) for s in schema if s["bad"] and "param" in s}
-    vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} for i, c in a.items()
-                if c["status"] == "pass" and c["area"] != "source" and i not in b and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
+    vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} for i, c in a.items()  # not written, or written as skipped
+                if c["status"] == "pass" and c["area"] != "source" and (i not in b or b[i]["status"] == "skip") and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
     answers = []
     for key in sorted(set(old["answers"]) & set(new["answers"])):
         x, y = old["answers"][key], new["answers"][key]
@@ -116,7 +116,7 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in set(old["answers"]) & set(new["answers"]):
         x, y = old["answers"][key].get("fields"), new["answers"][key].get("fields")
-        if x and y is not None:  # None: there was no answer or it was an error
+        if x is not None and y is not None:  # None: there was no answer or it was an error; [] is an answer without fields
             was, now = have.setdefault(new["answers"][key]["tool"], (set(), set()))
             was.update(x)
             now.update(y)
@@ -153,6 +153,8 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
         twin = other.get(c["id"])
         if c["status"] == "fail" and (twin["status"] == "pass" if twin else once(c, again)):
             c.update(flaky)
+        elif c["status"] == "skip" and twin and twin["status"] == "pass":  # it ran the second time
+            c.update(flaky)
     # If a step broke once, its checks did not run in the first run: take them from the second.
     taken = [{**c, **flaky} if c["status"] == "fail" and once(c, rep) and c["cause"] != "scanner-crash" else c
              for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"]
@@ -162,6 +164,10 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
         a["fields"] = sorted(set().union(*both)) if both else None
     for key, a in again["answers"].items():  # answers of the checks taken from the second run
         rep["answers"].setdefault(key, a)
+    for t, s in again["schema"].items():  # a tool or a parameter listed once is listed: tools/list may answer before every tool is ready
+        mine_t = rep["schema"].setdefault(t, s)
+        for p, d in s["params"].items():
+            mine_t["params"].setdefault(p, d)
 
 
 def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
