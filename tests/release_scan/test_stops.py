@@ -6,6 +6,8 @@ import argparse
 import copy
 import http.server
 import json
+import os
+import shutil
 import tempfile
 import threading
 import time
@@ -14,7 +16,7 @@ from pathlib import Path
 
 import scan
 import sys
-from scanner import http_checks, release, report
+from scanner import edits, http_checks, release, report
 from scanner.client import Answer, Client, Hung
 from scanner.lab import fields, shape
 
@@ -26,7 +28,7 @@ def check(cid: str, status: str = "pass", **kw) -> dict:
 def rep(version: str, *checks: dict) -> dict:
     schema = {"t": {"description": "", "required": ["q"], "write": False, "params": {p: {"type": "string", "description": "", "enum": []} for p in ("q", "tz")}}}
     answer = {"tool": "t", "args": {}, "answer": "{}", "fields": ["rows", "rows[].line", "rows[].path"]}
-    return {"version": version, "edt": "2026.2", "calls": 1, "seconds": 1, "checks": [check("server.alive"), *checks], "schema": schema, "answers": {"t {}": answer}}
+    return {"scanner": report.scanner_id(), "version": version, "edt": "2026.2", "calls": 1, "seconds": 1, "checks": [check("server.alive"), *checks], "schema": schema, "answers": {"t {}": answer}}
 
 
 CRASH = dict(status="fail", cause="scanner-crash", actual="AttributeError", area="tool")
@@ -197,6 +199,28 @@ class Retry(unittest.TestCase):
         for r, (one, two) in ((old, (["rows"], [])), (new, ([], ["rows"]))):
             r["answers"] = {"t {a}": {"tool": "t", "args": {}, "answer": "", "fields": one}, "t {b}": {"tool": "t", "args": {}, "answer": "", "fields": two}}
         self.assertEqual(report.lost_fields(old, new), [])
+
+
+class Git(unittest.TestCase):
+    def test_the_users_git_settings_do_not_reach_the_scan(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        with tempfile.TemporaryDirectory() as d:
+            hostile = Path(d) / "gitconfig"
+            hostile.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false-gpg-that-does-not-exist\n", encoding="utf-8")
+            repo = Path(d) / "r"
+            repo.mkdir()
+            saved = os.environ.get("GIT_CONFIG_GLOBAL")
+            os.environ["GIT_CONFIG_GLOBAL"] = str(hostile)
+            try:
+                edits.git_run(repo, "init", "-q", "-b", "master")
+                edits.git_run(repo, "commit", "-q", "--allow-empty", "-m", "1")
+                self.assertEqual(edits.git_run(repo, "rev-list", "--count", "HEAD").strip(), "1")
+            finally:
+                if saved is None:
+                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
+                else:
+                    os.environ["GIT_CONFIG_GLOBAL"] = saved
 
 
 class Step(unittest.TestCase):
@@ -397,10 +421,12 @@ class Install(unittest.TestCase):
 
 
 class Previous(unittest.TestCase):
-    def ask(self, *checks: dict) -> object:
+    def ask(self, *checks: dict, scanner: str | None = None) -> object:
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "1.0.0").mkdir()
-            (Path(d) / "1.0.0" / "report.json").write_text(json.dumps(rep("1.0.0", *checks)), encoding="utf-8")
+            saved = rep("1.0.0", *checks)
+            saved["scanner"] = scanner or saved["scanner"]
+            (Path(d) / "1.0.0" / "report.json").write_text(json.dumps(saved), encoding="utf-8")
             args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
 
             def prepared(version: str) -> object:
@@ -412,6 +438,9 @@ class Previous(unittest.TestCase):
 
     def test_a_complete_report_is_taken_from_the_folder(self) -> None:
         self.assertEqual(self.ask(check("a")), "1.0.0")
+
+    def test_a_report_saved_by_another_version_of_the_scanner_is_scanned_again(self) -> None:
+        self.assertIn("scanned again", self.ask(check("a"), scanner="0000000000000000"))
 
     def rescan(self, seconds: float, runs: list[dict] | None = None) -> list[str]:
         runs = runs or [rep("1.0.0", check("server.hung", "fail")), rep("1.0.0", check("a"))]

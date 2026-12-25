@@ -291,7 +291,10 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
     if args.baseline == "no" or not (args.baseline or args.release or args.site):
         return None
     if args.baseline and args.baseline.endswith(".json"):
-        return json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        given = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        if given.get("scanner") != report.scanner_id():
+            print(f"Warning: {args.baseline} was saved by another version of the scanner: checks it did not run count as new.", flush=True)
+        return given
     try:
         prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
         ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
@@ -300,7 +303,9 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
                 cached = json.loads(ready.read_text(encoding="utf-8"))
             except ValueError:  # written only in part: scanned again
                 cached = None
-            if cached and not cut_short(cached):
+            if cached and cached.get("scanner") != report.scanner_id():
+                print(f"The saved report of {prev} was made by another version of the scanner: scanning it again.", flush=True)
+            elif cached and not cut_short(cached):
                 return cached  # a report cut short is scanned again
         old_home, old_source = prepared(prev)  # type: ignore[operator]
     except (SystemExit, OSError, urllib.error.URLError, ValueError, http.client.HTTPException) as e:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -418,6 +419,18 @@ def adopt(lab: Lab, edt: Edt, ext: str) -> None:
     lab.add("adopt.list", "The adopted object is in the list of the extension", any(r["Name"] == "Номенклатура" and "adopted" in r.get("Origin", "") for r in rows(b.t, "Name")), tool="get_metadata_objects", cause="extension-origin", call=b, expected="Номенклатура with the adopted mark")
 
 
+def git_env() -> dict[str, str]:
+    """git without the user's settings: a global or system option (signing, hooks, colours) must not change the scan."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def git_run(r: Path, *a: str) -> str:
+    return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a],
+                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=120, env=git_env()).stdout
+
+
 def git(lab: Lab, edt: Edt) -> None:
     """A repository with two branches and two known differences."""
     if not shutil.which("git"):
@@ -428,7 +441,7 @@ def git(lab: Lab, edt: Edt) -> None:
     f.write_text(f.read_text(encoding="utf-8").replace("<name>Demo</name>", "<name>DemoGit</name>"), encoding="utf-8")
 
     def run(*a: str) -> str:
-        return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a], capture_output=True, text=True, encoding="utf-8", check=True, timeout=120).stdout
+        return git_run(r, *a)
     run("init", "-q", "-b", "master"), run("add", "-A"), run("commit", "-qm", "1"), run("tag", "v1"), run("checkout", "-qb", "ветка")
     k = r / "DemoGit/src/CommonModules/Цены/Module.bsl"
     k.write_bytes((k.read_text(encoding="utf-8").replace("Возврат 1;", "Возврат 2;")).encode("utf-8"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import platform
 import re
@@ -28,6 +29,15 @@ def server_down(c: dict[str, Any]) -> bool:
     return c["id"].split("#")[0] in SERVER and c["status"] == "fail"
 
 
+def scanner_id() -> str:
+    """The version of the scanner code: a report saved by another version is not a baseline, its checks differ."""
+    here = Path(__file__).parent
+    h = hashlib.sha256()
+    for f in sorted([*here.glob("*.py"), here.parent / "scan.py"], key=lambda f: f.name):
+        h.update(f.name.encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:16]
+
+
 def build(lab: Lab, static: dict[str, Any], version: str, edt: str, seconds: float) -> dict[str, Any]:
     seen: dict[str, int] = {}
     for c in lab.checks:
@@ -37,7 +47,7 @@ def build(lab: Lab, static: dict[str, Any], version: str, edt: str, seconds: flo
         c["at"] = c.get("at") or default_at(c, static)
         if not c["at"]:
             del c["at"]
-    return {"format": 1, "version": version, "edt": edt, "version_line": f"EDT-MCP {version}, EDT {edt}", "platform": f"{platform.system()} {platform.machine()}",
+    return {"format": 1, "scanner": scanner_id(), "version": version, "edt": edt, "version_line": f"EDT-MCP {version}, EDT {edt}", "platform": f"{platform.system()} {platform.machine()}",
             "date": datetime.datetime.now().astimezone().isoformat(timespec="minutes"), "seconds": round(seconds, 1), "calls": lab.count,
             "schema": {n: {"description": t["description"], "params": {p: {"type": kind(s), "description": s.get("description") or "", "enum": enum(s)} for p, s in t["params"].items()}, "required": t["required"], "write": t["write"]} for n, t in sorted(lab.schema.items())},
             "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap}

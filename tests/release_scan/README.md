@@ -80,6 +80,12 @@ On Linux x86_64 `--edt` can be left out: the scanner downloads EDT into `tests/r
 always installed into a copy of EDT, never into the given folder, and a build given by `--site` is installed again on
 every run. Reports go to `tests/release_scan/results/<name>/`, with `-quick` added for `--quick` runs.
 
+The report of the previous version is reused from that folder only if the same version of the scanner saved it.
+After a change to the scanner the previous version is scanned again, because the two reports would run different
+checks. A report given as `--baseline <file>.json` is used as it is, with a warning when another version saved it.
+The scan runs git, and EDT, without the user's git settings, so options such as commit signing or colours change no
+answer.
+
 The stop rules have unit tests that need no EDT:
 
 ```text
