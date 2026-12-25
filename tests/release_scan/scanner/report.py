@@ -146,6 +146,7 @@ def cut_short(rep: dict[str, Any]) -> bool:
 
 
 FAILURE_ONLY = ("timeout.", "contract.flag.", "contract.crash.")  # written only when a call of the tool failed
+PLANNED = "planned: "  # set.<object> lists the properties its run wrote
 
 
 def called(run: dict[str, Any], tool: str | None) -> bool:
@@ -160,6 +161,12 @@ def once(c: dict[str, Any], run: dict[str, Any]) -> bool:
         return False
     if c["id"].startswith(FAILURE_ONLY):
         return called(run, c.get("tool"))
+    if c["cause"] in ("property-refused", "property-lost") and c["id"].startswith("set.") and not c["id"].startswith("set.member."):
+        # set.<object>.<property> is written only on failure; a passed set.<object> that planned the property shows
+        # that run wrote it and read it back
+        parent, name = c["id"].rsplit(".", 1)
+        return any(x["id"] == parent and x["status"] == "pass" and name in (x.get("actual") or "").removeprefix(PLANNED).split(", ")
+                   for x in run["checks"] if (x.get("actual") or "").startswith(PLANNED))
     return c["cause"] == "scanner-crash"
 
 

@@ -17,6 +17,7 @@ from .client import Answer
 from .edt import Edt
 from .effects import CALLS, FORM, ORDER, PRICES, SCHEMA, rows
 from .lab import Lab
+from .report import PLANNED
 
 W = "Work"
 T1 = '''// Док первого
@@ -101,8 +102,11 @@ def properties(lab: Lab, p: Project) -> None:
         targets += [f"{f}.Command.{o.commands[0]}"] if o.commands else []
     targets += [FORM, *[f"{FORM}.{x}" for x in ("Field.Контрагент", "Table.Товары", "Button.Заполнить", "Group.ГруппаШапка", "Command.Заполнить", "Attribute.Подбор", "Decoration.Надпись")], "Subsystem.Склад", "Configuration"]
 
-    def table(f: str) -> dict[str, dict[str, str]]:
-        return {r["Property"]: r for r in rows(p.do("get_metadata_details", {"objectFqns": [f], "assignable": True}).text, "Current")}
+    def details(f: str) -> Answer:
+        return p.do("get_metadata_details", {"objectFqns": [f], "assignable": True})
+
+    def table(f: str, a: Answer | None = None) -> dict[str, dict[str, str]]:
+        return {r["Property"]: r for r in rows((a or details(f)).text, "Current")}
     for f in targets:
         tab, plan, want = table(f), [], {}
         for name, r in tab.items():
@@ -136,15 +140,21 @@ def properties(lab: Lab, p: Project) -> None:
                 b = p.do("modify_metadata", {"fqn": f, "properties": [x]})
                 if b.error:
                     refused[x["name"]] = b
-        now = table(f)
+        back = details(f)
+        now = table(f, back)
         kind_name = f.split(".")[0] if f.count(".") < 2 else ".".join(f.split(".")[::2])
+        if back.error or not now:  # nothing was read back, so nothing is shown to be written
+            lab.add(f"set.{f}", f"{kind_name}: properties written and read back", False, tool="modify_metadata", param="properties", area="edit", cause="property-lost", call=back,
+                    expected="the written values are read back", actual=f"the read-back returned no properties: {back.text[:300]}")
+            continue
         for x in plan:
             got = now.get(x["name"], {}).get("Current")
             ok = x["name"] not in refused and (got == want[x["name"]] or got is None and x["name"] not in refused)
             if ok:
                 continue
             lab.add(f"set.{f}.{x['name']}", f"{kind_name}: the property {x['name']} is written", False, tool="modify_metadata", param="properties", area="edit", cause="property-refused" if x["name"] in refused else "property-lost", call=refused.get(x["name"], a), expected=f"{x['name']} = {want[x['name']]}", actual="" if x["name"] in refused else f"became {got}")
-        lab.add(f"set.{f}", f"{kind_name}: properties written and read back: {len(plan) - len(refused)}", True, tool="modify_metadata", param="properties", area="edit", expected="all declared values are accepted")
+        lab.add(f"set.{f}", f"{kind_name}: properties written and read back: {len(plan) - len(refused)}", True, tool="modify_metadata", param="properties", area="edit", expected="all declared values are accepted",
+                actual=PLANNED + ", ".join(x["name"] for x in plan))  # what a retry has to have written to clear a property failure
     for f, name, v in (("DocumentJournal.ЖурналПродаж.Column.Сумма", "references", ["Document.Оплата.Attribute.Сумма"]), ("Task.ЗадачаИсполнителя", "mainAddressingAttribute", "Task.ЗадачаИсполнителя.AddressingAttribute.Исполнитель"),
                        ("CalculationRegister.Начисления", "scheduleValue", "InformationRegister.ЦеныНоменклатуры.Resource.Цена"), ("CalculationRegister.Начисления", "scheduleDate", "InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура")):
         if name not in table(f):
@@ -457,19 +467,21 @@ def git(lab: Lab, edt: Edt) -> None:
     b = p.do("list_git_branches", {})
     lab.add("git.branches", "The branches are shown", {x["Branch"] for x in rows(b.text, "Branch")} >= {"master", "ветка"}, tool="list_git_branches", cause="git-wrong", call=b, expected="master and ветка")
     a = p.do("switch_git_branch", {"branch": "ветка", "waitSeconds": 45})
-    p.ready()
+    up = p.ready()
     c = p.do("read_method_source", {"fqn": PRICES, "methodName": "Курс"})
-    lab.add("git.switch", "After switching the branch its code is read", "Возврат 2;" in c.text and run("rev-parse", "--abbrev-ref", "HEAD").strip() == "ветка", tool="switch_git_branch", param="branch", area="edit", cause="git-wrong", call=a, expected="Возврат 2 from the branch", actual=c.text[-300:])
+    lab.add("git.switch", "After switching the branch its code is read", up and "Возврат 2;" in c.text and run("rev-parse", "--abbrev-ref", "HEAD").strip() == "ветка", tool="switch_git_branch", param="branch", area="edit", cause="git-wrong", call=a, expected="Возврат 2 from the branch",
+            actual=c.text[-300:] if up else "the project did not become ready after the switch")
     p.do("switch_git_branch", {"branch": "master", "waitSeconds": 45})
     a = p.do("create_git_branch", {"branch": "новая", "startPoint": "v1"})
     lab.add("git.create", "The branch is created from the given start point", run("rev-parse", "новая") == run("rev-parse", "v1"), tool="create_git_branch", param="startPoint", area="edit", cause="git-wrong", call=a, expected="новая points to v1")
     if lab.has("git"):
         a = p.do("git", {"command": "log --oneline"})
         lab.add("git.command", "The git command is executed", "3" in a.full() and not a.error, tool="git", param="command", cause="git-wrong", call=a, expected="the commit log")
-    p.ready()
+    up = p.ready()
     a = p.do("compare_configurations", {"otherRevision": "ветка", "ancestorRevision": "v1", "waitSeconds": 25})
     got = {(x["Main"], x["Change"]) for x in rows(a.t, "Change")}
-    lab.add("compare.result", "The comparison found exactly two differences", {("Catalog.Склады", "changed on main"), ("CommonModule.Цены", "changed on other")} <= got and len(got) <= 4, tool="compare_configurations", param="otherRevision", cause="compare-wrong", call=a, expected="Склады changed on our side, Цены changed in the branch")
+    lab.add("compare.result", "The comparison found exactly two differences", up and {("Catalog.Склады", "changed on main"), ("CommonModule.Цены", "changed on other")} <= got and len(got) <= 4, tool="compare_configurations", param="otherRevision", cause="compare-wrong", call=a, expected="Склады changed on our side, Цены changed in the branch",
+            actual="" if up else "the project did not become ready before the comparison")
     cid = re.search(r"comparisonId \| ([\w-]+)", a.text)
     if cid:
         b = lab.call("get_comparison_node", {"comparisonId": cid[1], "objectFqn": "Справочник.Склады", "waitSeconds": 25}, again=True)

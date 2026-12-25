@@ -18,7 +18,8 @@ import scan
 import sys
 from scanner import edits, http_checks, release, report
 from scanner.client import Answer, Client, Hung
-from scanner.lab import fields, shape
+from scanner.lab import Lab, fields, shape
+from unittest import mock
 
 
 def check(cid: str, status: str = "pass", **kw) -> dict:
@@ -304,6 +305,11 @@ class Confirm(unittest.TestCase):
             crash = next(c for c in first["checks"] if c["id"] == "contract.crash.t")
             self.assertEqual(crash["status"], status, "the retry did not call t, so it proves nothing" if status == "fail" else "")
 
+    def test_a_property_failure_is_cleared_by_a_retry_that_wrote_the_property(self) -> None:
+        first = rep("1.0.0", check("import.demo"), check("set.F"), check("set.F.p", "fail", cause="property-lost"))
+        report.confirm(first, rep("1.0.0", check("import.demo"), check("set.F", actual="planned: o, p")))
+        self.assertTrue(next(c for c in first["checks"] if c["id"] == "set.F.p").get("flaky"))
+
     def test_a_check_the_retry_did_not_reach_still_fails(self) -> None:
         first = rep("1.0.0", check("import.demo"), check("set.F"), check("set.F.p", "fail", cause="property-lost"))
         report.confirm(first, rep("1.0.0", check("import.demo"), check("set.F")))
@@ -360,7 +366,8 @@ class Server(http.server.BaseHTTPRequestHandler):
     """POST answers with headers and then only keep-alive lines, or cut off midway; GET /health as the class says."""
     health = True
     cut = ""  # "length": a body shorter than Content-Length; "prefix": a JSON prefix and EOF; "sse": keep-alive lines and EOF;
-    # "empty" and "note": complete JSON that is not a reply; "chunk": a chunk-size line that never ends
+    # "empty" and "note": complete JSON that is not a reply; "chunk": a chunk-size line that never ends;
+    # "plain": HTTP 503 with a plain-text body; "header": a response header that never ends
 
     def do_POST(self) -> None:
         mode = type(self).cut
@@ -371,6 +378,24 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if mode == "plain":  # an error status with a plain-text body
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"busy")
+            return
+        if mode == "header":  # a header that never ends
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            self.close_connection = True
             return
         if mode == "chunk":
             self.send_response(503 if type(self).health is None else 200)
@@ -485,6 +510,19 @@ class Calls(unittest.TestCase):
                 self.assertEqual(http_checks.raw(url, {}, {}, limit=0.5)[0], 0)
                 self.assertLess(time.monotonic() - start, 3.5)
 
+    def test_a_header_that_never_ends_is_held_to_the_deadline(self) -> None:
+        self.http.RequestHandlerClass.cut = "header"
+        start = time.monotonic()
+        self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+        self.assertEqual(http_checks.raw(f"http://127.0.0.1:{self.http.server_address[1]}/mcp", {}, {}, limit=0.5)[0], 0)
+        self.assertLess(time.monotonic() - start, 3.5)
+
+    def test_an_error_status_without_a_reply_is_an_unanswered_call(self) -> None:
+        self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = "plain", False
+        self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+        with self.assertRaises(Hung):
+            self.client.rpc("tools/call")
+
     def test_an_error_body_that_never_ends_is_held_to_the_deadline(self) -> None:
         self.http.RequestHandlerClass.health = None
         start = time.monotonic()
@@ -495,6 +533,57 @@ class Calls(unittest.TestCase):
         self.client.deadline = time.monotonic() - 1
         with self.assertRaises(Hung):
             self.client.rpc("tools/list")
+
+
+def said(text: str, error: bool = False) -> Answer:
+    return Answer({"result": {"content": [{"type": "text", "text": text}], "isError": error}})
+
+
+class Fake:
+    """A server that answers by the tool name; every tool is declared."""
+    def __init__(self, answer):
+        self.answer, self.tools = answer, {}
+        self.tools = {t: {"name": t, "inputSchema": {"properties": {"projectName": {}, "objectFqns": {}, "assignable": {}, "fqn": {}, "properties": {}}}}
+                      for t in ("get_metadata_details", "modify_metadata", "list_git_branches", "switch_git_branch", "read_method_source", "create_git_branch", "compare_configurations", "import_existing_project", "list_projects")}
+
+    def call(self, tool, args, timeout=None, follow=True):
+        return self.answer(tool, args)
+
+
+class Steps(unittest.TestCase):
+    def test_a_write_whose_read_back_failed_does_not_pass(self) -> None:
+        seen: dict[str, int] = {}
+
+        def answer(tool, args):
+            if tool != "get_metadata_details":
+                return said("OK")
+            f = args["objectFqns"][0]
+            seen[f] = seen.get(f, 0) + 1
+            if seen[f] == 2:  # the read-back after the write
+                return said("Object not found", True)
+            return said("| Property | Kind | Current | Allowed values |\n|---|---|---|---|\n| flag | BOOLEAN | false | |")
+        lab = Lab(Fake(answer), [])
+        edits.properties(lab, edits.Project(lab, mock.Mock(ws=Path(".")), "W"))
+        sets = [c for c in lab.checks if c["id"].startswith("set.") and c["id"].count(".") <= 3 and not c["id"].startswith(("set.member.", "set.template."))]
+        self.assertTrue(sets)
+        self.assertEqual({c["status"] for c in sets}, {"fail"}, [c["id"] for c in sets if c["status"] != "fail"][:3])
+
+    def test_a_project_that_is_not_ready_after_a_branch_switch_fails_the_git_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d) / "ws"
+            for rel, text in ((".project", "<name>Demo</name>"), ("src/CommonModules/Цены/Module.bsl", "Возврат 1;"), ("src/Catalogs/Склады/Склады.mdo", "<value>Склады</value>")):
+                (ws / "Demo" / rel).parent.mkdir(parents=True, exist_ok=True)
+                (ws / "Demo" / rel).write_text(text, encoding="utf-8")
+
+            def answer(tool, args):
+                return {"list_git_branches": said("| Branch |\n|---|\n| master |\n| ветка |"), "read_method_source": said("Возврат 2;"),
+                        "compare_configurations": said("| Main | Change |\n|---|---|\n| Catalog.Склады | changed on main |\n| CommonModule.Цены | changed on other |")}.get(tool, said("OK"))
+            lab = Lab(Fake(answer), [])
+            git = lambda r, *a: "ветка\n" if a[:2] == ("rev-parse", "--abbrev-ref") else "x"  # noqa: E731
+            with mock.patch.object(edits, "git_run", git), mock.patch.object(edits.Project, "ready", side_effect=[True, False, False]):
+                edits.git(lab, mock.Mock(ws=ws, files=Path(d) / "files"))
+        by = {c["id"]: c["status"] for c in lab.checks}
+        self.assertEqual((by["git.import"], by["git.switch"], by["compare.result"]), ("pass", "fail", "fail"))
 
 
 class Options(unittest.TestCase):

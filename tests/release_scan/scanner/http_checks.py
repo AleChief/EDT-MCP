@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .client import OPENER, PROTOCOL, Client, read
+from .client import OPENER, PROTOCOL, Client, read, within
 from .lab import Lab
 
 
@@ -18,12 +18,13 @@ def raw(url: str, body: Any, head: dict[str, str], method: str = "POST", limit: 
     h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **head}
     end = time.monotonic() + limit
     try:
-        try:
-            with OPENER.open(urllib.request.Request(url, data, h, method=method), timeout=limit) as r:
-                return r.status, read(r, end, limit)[:4000]
-        except urllib.error.HTTPError as e:
-            with e:
-                return e.code, read(e, end, limit)[:4000]
+        with within(limit):
+            try:
+                with OPENER.open(urllib.request.Request(url, data, h, method=method), timeout=limit) as r:
+                    return r.status, read(r, end, limit)[:4000]
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, read(e, end, limit)[:4000]
     except (OSError, http.client.HTTPException) as e:  # an answer that does not end in time is a result, not a scanner crash
         return 0, repr(e)
 

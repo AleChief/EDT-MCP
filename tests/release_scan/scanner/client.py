@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import re
@@ -10,12 +11,57 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Iterator
 
 from .names import PATH, address
 
 PROTOCOL = "2025-11-25"
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the server is our own, no proxy needed
+_LIVE = threading.local()  # the sockets opened under within() on this thread
+
+
+class _Connection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        super().connect()
+        hold = getattr(_LIVE, "hold", None)
+        if hold is not None:
+            hold.append(self.sock)
+
+
+class _Handler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_Connection, req)
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Handler())  # the server is our own, no proxy needed
+
+
+@contextlib.contextmanager
+def within(limit: float) -> Iterator[None]:
+    """The whole exchange by a deadline, the response headers included: a header that trickles in byte by byte
+    restarts the socket timeout, so a timer shuts the request's sockets down when the time is up."""
+    hold: list[socket.socket] = []
+    fired = threading.Event()
+
+    def stop() -> None:
+        fired.set()
+        for s in list(hold):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    saved, _LIVE.hold = getattr(_LIVE, "hold", None), hold
+    timer = threading.Timer(limit, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        if fired.is_set() and not isinstance(e, TimeoutError):
+            raise TimeoutError(f"the answer did not end in {limit:.0f} s") from e
+        raise
+    finally:
+        timer.cancel()
+        _LIVE.hold = saved
 BUSY = re.compile(r"(?i)project is building|still being computed|project is restarting|not ready yet")
 JOB = re.compile(r"\*\*Pending:\*\*|# Background job: running")
 JOB_ID = re.compile(r"jobId[\"'`:* ]+([0-9A-Za-z][0-9A-Za-z._-]{5,})")
@@ -130,12 +176,13 @@ class Client:
         req = urllib.request.Request(self.url, json.dumps(message).encode("utf-8"), head)
         limit = timeout or self.timeout
         end = time.monotonic() + limit
-        try:
-            with OPENER.open(req, timeout=limit) as r:
-                return r.status, dict(r.headers), read(r, end, limit)
-        except urllib.error.HTTPError as e:
-            with e:
-                return e.code, dict(e.headers), read(e, end, limit)
+        with within(limit):
+            try:
+                with OPENER.open(req, timeout=limit) as r:
+                    return r.status, dict(r.headers), read(r, end, limit)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, dict(e.headers), read(e, end, limit)
 
     def rpc(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
         with self.lock:
@@ -163,20 +210,16 @@ class Client:
 
     @staticmethod
     def reply(status: int, text: str) -> dict[str, Any]:
-        """The JSON-RPC reply in a body. A 200 body without a complete one is a connection that ended early."""
+        """The JSON-RPC reply in a body. A body without one is no answer, whatever the HTTP status."""
         text = text.strip()
         if text.startswith("{"):
             try:
                 d = json.loads(text)
             except ValueError:
-                if status == 200:
-                    raise Cut(f"the answer ended before the reply was complete: {text[-200:]}") from None
-                return {"error": {"code": status, "message": f"HTTP {status}, not JSON: {text[:300]}"}}
+                raise Cut(f"HTTP {status}, the answer ended before the reply was complete: {text[-200:]}") from None
             if isinstance(d, dict) and ("result" in d or "error" in d):
                 return d
-            if status == 200:
-                raise Cut(f"the answer is not a JSON-RPC reply: {text[:200]}")
-            return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
+            raise Cut(f"HTTP {status}, the answer is not a JSON-RPC reply: {text[:200]}")
         for line in reversed(text.splitlines()):
             if line.startswith("data:"):
                 try:
@@ -185,13 +228,11 @@ class Client:
                     continue
                 if isinstance(d, dict) and ("result" in d or "error" in d):
                     return d
-        if status == 200:
-            raise Cut("the answer ended without a reply")
-        return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
+        raise Cut(f"HTTP {status}, the answer has no reply: {text[:200]}")
 
     def answers_anew(self) -> bool:
         try:
-            with OPENER.open(self.url.rsplit("/", 1)[0] + "/health", timeout=10) as r:
+            with within(10), OPENER.open(self.url.rsplit("/", 1)[0] + "/health", timeout=10) as r:
                 return r.status == 200
         except urllib.error.HTTPError as e:
             e.close()
