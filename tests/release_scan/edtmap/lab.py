@@ -72,7 +72,8 @@ class Lab:
             self.calls[key] = a
             self.count += 1
             if keep:
-                self.snap[key] = {"tool": tool, "args": args, "answer": norm(a.t if a.data is None or not a.text.startswith("OK - ") else json.dumps(a.data, ensure_ascii=False, sort_keys=True, indent=1))[:6000]}
+                self.snap[key] = {"tool": tool, "args": args, "answer": norm(a.t if a.data is None or not a.text.startswith("OK - ") else json.dumps(a.data, ensure_ascii=False, sort_keys=True, indent=1))[:6000],
+                                  "fields": None if a.error or a.silent else shape(a)}
             if not a.error:
                 for p in sent:
                     self.used[tool, p] = self.used.get((tool, p), 0) + 1
@@ -114,6 +115,40 @@ class Lab:
         except Exception as e:  # noqa: BLE001
             ok, note = False, f"Ответ не того вида, что раньше: {type(e).__name__} {e}"
         return bool(self.add(cid, title, ok, call=a, note=note, **kw))
+
+
+def fields(o: Any, at: str = "") -> set[str]:
+    """Пути полей JSON: items[].name. Ключ, который сам данные (имя объекта), записан как «*»."""
+    if isinstance(o, list):
+        return {p for v in o for p in fields(v, at + "[]")}
+    out: set[str] = set()
+    if isinstance(o, dict):
+        for k, v in o.items():
+            p = (at + "." if at else "") + (k if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) else "*")
+            out |= {p} | fields(v, p)
+    return out
+
+
+def shape(a: Answer) -> list[str]:
+    """Из чего состоит удачный ответ: поля JSON и шапки, разделы и столбцы таблиц Markdown.
+    Раздел с именем объекта (Catalog.Products) или с кодом — это данные, он записан как «*»."""
+    data = a.data
+    if data is None and a.text.lstrip().startswith(("{", "[")):
+        try:
+            data = json.loads(a.text)
+        except ValueError:
+            pass
+    out = fields(data) if isinstance(data, (dict, list)) else set()
+    text = a.text
+    head = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if head:
+        out |= {f"шапка {k}" for k in re.findall(r"^([A-Za-z_]\w*):", head.group(1), re.M)}
+    text = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+    for t in re.findall(r"^#{1,6} (.+?)\s*$", text, re.M):
+        out.add("раздел «*»" if re.search(r"\w+\.\w+|`|\d", t) else f"раздел «{t}»")
+    for row in re.findall(r"^\|(.+)\|\n\|[ :|-]+\|$", text, re.M):
+        out |= {f"столбец «{c.strip()}»" for c in row.split("|")}
+    return sorted(out)
 
 
 def short(a: Answer, limit: int = 1500) -> str:

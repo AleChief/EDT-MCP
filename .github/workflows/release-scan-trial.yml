@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ["2.33.0 2.32.1", "2.33.0 2.33.0 a", "2.33.0 2.33.0 b", "2.33.0 2.33.0 c"]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -34,7 +38,8 @@ jobs:
         run: |
           code=0
           start=$(date +%s)
-          python3 tests/release_scan/scan.py --edt-version 2026.2 --java "$JAVA_HOME" --release 2.33.0 --baseline 2.32.1 2>&1 | tee scan.log || code=$?
+          set -- ${{ matrix.pair }}
+          python3 tests/release_scan/scan.py --edt-version 2026.2 --java "$JAVA_HOME" --release "$1" --baseline "$2" 2>&1 | tee scan.log || code=$?
           code=${PIPESTATUS[0]}
           echo "exit=$code seconds=$(( $(date +%s) - start ))" | tee -a scan.log
           df -h . | tee -a scan.log
@@ -42,10 +47,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: scan-trial
+          name: scan-trial-${{ strategy.job-index }}
           path: |
             scan.log
             tests/release_scan/results/
+            /tmp/edtmap-*/ws.log
             tests/release_scan/cache/*.log
             tests/release_scan/cache/*/install.log
           if-no-files-found: warn

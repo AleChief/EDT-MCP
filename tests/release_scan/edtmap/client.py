@@ -55,10 +55,15 @@ class Answer:
         return self.text + ("\n" + extra if extra and extra != self.text else "")
 
 
+class Hung(ConnectionError):
+    """Два вызова подряд без ответа: дальше прогон только упрётся в предел времени задания."""
+
+
 class Client:
     def __init__(self, port: int, timeout: float = 120, path: str = "/mcp"):
         self.url, self.timeout = f"http://127.0.0.1:{port}{path}", timeout
         self.session, self.n = "", 0
+        self.unanswered = 0  # вызовов подряд без ответа
         self.lock = threading.Lock()
         self.tools: dict[str, dict] = {}
 
@@ -81,7 +86,12 @@ class Client:
         try:
             status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
         except OSError as e:  # зависший вызов — это результат проверки, а не повод остановить сканер
-            return {"error": {"code": "silent", "message": f"Нет ответа за {time.monotonic() - start:.0f} с: {e}"}}
+            self.unanswered += 1
+            text = f"Нет ответа за {time.monotonic() - start:.0f} с: {e}"
+            if self.unanswered >= 2:  # а второй подряд — уже повод
+                raise Hung(f"{method} {json.dumps(params or {}, ensure_ascii=False)[:300]}: {text}") from e
+            return {"error": {"code": "silent", "message": text}}
+        self.unanswered = 0
         sid = next((v for k, v in head.items() if k.lower() == "mcp-session-id"), "")
         if sid:
             self.session = sid

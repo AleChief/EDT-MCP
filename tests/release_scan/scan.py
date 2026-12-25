@@ -16,6 +16,8 @@ import signal
 import sys
 import tempfile
 import time
+import traceback
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -23,7 +25,8 @@ if sys.version_info < (3, 9):
     sys.exit("Нужен Python 3.9 или новее.")
 
 from edtmap import checks, edits, extras, findings, http_checks, model, release, report, selftest, static_java
-from edtmap.edt import Edt
+from edtmap.client import Hung
+from edtmap.edt import Edt, NoServer
 from edtmap.effects import DEMO, EXT
 from edtmap.lab import Lab
 
@@ -34,6 +37,23 @@ def known() -> list[dict]:
     out = json.loads((HERE / "known_issues.json").read_text(encoding="utf-8"))
     sent = json.loads((HERE / "sent.json").read_text(encoding="utf-8")) if (HERE / "sent.json").is_file() else {}
     return out + [{"url": sent.get(f.id) or f"issues/{f.id}.md", "title": f"{f.id}. {f.title}", "checks": f.checks} for f in findings.ALL if f.checks]
+
+
+def accepted() -> list[dict]:
+    """Намеренные изменения. Запись действует, пока сравниваем с версией baseline, потом её можно удалить."""
+    out = json.loads((HERE / "accepted_changes.json").read_text(encoding="utf-8"))
+    for n, e in enumerate(out, 1):
+        if not all(isinstance(e.get(k), str) and e[k].strip() for k in ("id", "baseline", "reason")):
+            raise SystemExit(f"accepted_changes.json, запись {n}: нужны id, baseline и reason")
+    return out
+
+
+class Unavailable(Exception):
+    """Не скачалась или не поставилась версия, с которой сравниваем."""
+
+
+class Abort(Exception):
+    """Дальше проверять нечего: эталон не загрузился."""
 
 
 def files(edt: Edt) -> None:
@@ -51,9 +71,30 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
     edt = Edt(home, box / "ws", java)
     try:
         print(f"Запускаю EDT из {home}", flush=True)
-        edt.wait()
+        try:
+            edt.wait()
+        except (NoServer, Hung) as e:
+            lab = Lab(edt.client, known())
+            lab.add("server.start", "EDT поднимает сервер MCP", False, area="tool", sev="crit", cause="server-down", table="Рабочая область", expected="сервер отвечает на /health", actual=str(e))
+            return report.build(lab, {"tools": {}}, name or "?", release.channel_of(home, ""), time.monotonic() - started)
         files(edt)
         lab = Lab(edt.client, known())
+        version, channel = name or "?", release.channel_of(home, "")
+        try:
+            return scan_body(lab, edt, home, java, source, name, quick, started)
+        except Hung as e:  # до шагов: при загрузке эталона
+            lab.add("server.hung", "EDT отвечает на вызовы", False, area="tool", sev="crit", cause="server-down", table="Рабочая область", expected="ответ на один из двух вызовов подряд", actual=str(e))
+            return report.build(lab, {"tools": {}}, version, channel, time.monotonic() - started)
+    finally:
+        edt.stop()
+        if keep:
+            print(f"Временная папка сохранена: {box}")
+        else:
+            shutil.rmtree(box, ignore_errors=True)
+
+
+def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | None, name: str, quick: bool, started: float) -> dict:
+    if True:
         st = lab.call("get_server_status").d
         version, build = st.get("pluginVersion") or "", st.get("edtVersion") or ""
         if not build.startswith("2"):  # старые выпуски называют версию Eclipse, а не EDT
@@ -72,7 +113,9 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
             a = load(DEMO, "scan/cf")
         lab.add("import.demo", "Эталонная конфигурация загружена из XML", not a.error, tool="import_configuration_from_xml", param="importPath", area="edit", sev="crit", cause="answer-error", call=a, expected="проект Demo готов")
         if a.error:
-            raise SystemExit("EDT не загрузила эталон. Эталону нужна поддержка платформы 8.5.1: если её нет в этой EDT, установите её как компонент EDT. Ответ инструмента: " + a.text[:700])
+            print("EDT не загрузила эталон. Эталону нужна поддержка платформы 8.5.1: если её нет в этой EDT, установите её как компонент EDT. Ответ инструмента: " + a.text[:700], flush=True)
+            checks.contract(lab)
+            return report.build(lab, {"tools": {}}, name or version, channel, time.monotonic() - started)
         a = load(EXT, "scan/cfe", baseProjectName=DEMO)
         lab.add("import.extension", "Расширение загружено из XML", not a.error, tool="import_configuration_from_xml", param="baseProjectName", area="edit", cause="answer-error", call=a, expected="проект DemoExt готов")
         tags = edt.ws / DEMO / ".settings/metadata-tags.yaml"
@@ -83,8 +126,15 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
 
         def step(title: str, *run: object) -> None:
             t = time.monotonic()
-            for f in run:
-                f()  # type: ignore[operator]
+            for n, f in enumerate(run):
+                try:
+                    f()  # type: ignore[operator]
+                except (ConnectionError, SystemExit, KeyboardInterrupt):
+                    raise
+                except Exception as e:  # noqa: BLE001 - шаг, сломавшийся на новом виде ответа, - это сбой, а не остановка сканера
+                    where = getattr(f, "__name__", "")
+                    lab.add(f"scanner.{title}.{n}", f"Шаг «{title}» дошёл до конца", False, area="tool", sev="crit", cause="scanner-crash", table="Рабочая область",
+                            expected="шаг выполнен", actual=f"{where} {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
             print(f"  {title}: {time.monotonic() - t:.0f} с", flush=True)
             if not edt.alive():
                 lab.add("server.alive", f"EDT отвечает после шага «{title}»", False, area="tool", sev="crit", cause="server-down", table="Рабочая область", expected="сервер отвечает на /health", actual="ответа нет")
@@ -98,6 +148,8 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
                 step("объекты и формы", lambda: edits.kinds(lab, w), lambda: edits.structure(lab, w, edt), lambda: edits.formwork(lab, w))
                 step("выгрузка, проекты, расширение, git", lambda: edits.projects(lab, edt, load), lambda: edits.adopt(lab, edt, EXT), lambda: edits.git(lab, edt))
                 step("свойства", lambda: load("Props", "scan/cf"), lambda: edits.properties(lab, edits.Project(lab, edt, "Props")))
+        except Hung as e:
+            lab.add("server.hung", "EDT отвечает на вызовы", False, area="tool", sev="crit", cause="server-down", table="Рабочая область", expected="ответ на один из двух вызовов подряд", actual=str(e))
         except ConnectionError:
             pass
         checks.contract(lab)
@@ -110,12 +162,6 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
             lab.add("log.errors", "Плагин не пишет исключений в журнал EDT", True, area="source", table="Рабочая область", expected="исключений нет")
         static = static_java.run(source, lab.schema) if source else {"tools": {}}
         return report.build(lab, static, name or version, channel, time.monotonic() - started)
-    finally:
-        edt.stop()
-        if keep:
-            print(f"Временная папка сохранена: {box}")
-        else:
-            shutil.rmtree(box, ignore_errors=True)
 
 
 def save(rep: dict, diff: dict | None, folder: Path) -> list[Path]:
@@ -153,6 +199,7 @@ def main() -> int:
         args.release = args.release or ("" if args.site else "latest")
 
     args.edt_version = release.channel_of(home, args.edt_version)
+    accept = accepted()
 
     def prepared(version: str) -> tuple[Path, Path]:
         plugin = release.site(version, args.cache)
@@ -172,22 +219,28 @@ def main() -> int:
         target, source = prepared(version)
     else:
         target, source = home, args.source
+    run = lambda: scan(target, java, source.resolve() if source else None, args.name or version, args.keep, args.quick)  # noqa: E731
 
-    base = None
-    if args.baseline and args.baseline.endswith(".json"):
-        base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    elif args.baseline != "no" and (args.baseline or args.release):
-        prev = (args.baseline or release.published(version)).lstrip("v")
-        ready = args.out / prev / "report.json"
-        if ready.is_file() and not args.fresh:
-            base = json.loads(ready.read_text(encoding="utf-8"))
-        else:
-            old_home, old_source = prepared(prev)
-            base = scan(old_home, java, old_source, prev, args.keep, args.quick)
-            save(base, None, args.out / prev)
-
-    rep = scan(target, java, source.resolve() if source else None, args.name or version, args.keep, args.quick)
+    rep = run()  # раньше прошлой версии: упавшую сборку видно и без сравнения
+    base, gaps = None, []
+    try:
+        base = previous(args, version, java, prepared)
+    except Unavailable as e:
+        gaps.append(f"Сравнить не с чем. {e}")
     diff = report.compare(rep, base) if base else None
+    down, broken = stops(rep, base, diff, accept)
+    if down or broken:
+        print(f"Не прошло то, что проходило раньше: {len(down) + len(broken)}. Проверяю ещё раз, чтобы отсеять случайность.", flush=True)
+        again = run()
+        down_again = stops(again, base, None, accept)[0]
+        if down and not down_again:
+            rep, again = again, rep  # показываем прогон, который дошёл до конца
+        if down or down_again:
+            report.crashed(rep, again)  # по оборванному прогону остальное не перепроверить
+        else:
+            report.confirm(rep, again)
+        diff = report.compare(rep, base) if base else None
+        down, broken = stops(rep, base, diff, accept)
     folder = args.out / re.sub(r"[^\w.-]", "_", rep["version"])
     new = save(rep, diff, folder)
     print()
@@ -195,9 +248,71 @@ def main() -> int:
     print(f"\nКарта: {folder / 'map.html'}")
     if new:
         print(f"Черновики issue по новым причинам ({len(new)}): {folder / 'new_issues'}")
-    crashed = any(c["cause"] == "server-down" and c["status"] == "fail" for c in rep["checks"])
-    return 2 if crashed else 1 if diff and diff["regressed"] else 0
+    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] == "scanner-crash" and c["status"] == "fail"]
+    if base and any(report.server_down(c) for c in base["checks"]):
+        gaps.append(f"Прошлая версия {base['version']} не дошла до конца, сравнивать не с чем")
+    for text in gaps:
+        print(f"Проверено не всё: {text}")
+    for i, text in rep["verdict"]["stops"].items():
+        print(f"Останавливает выпуск: {i}: {text}")
+    for i, text in rep["verdict"]["accepted"].items():
+        print(f"Принято намеренно: {i}: {text}")
+    return 2 if down else 1 if broken else 3 if gaps else 0
+
+
+def previous(args: argparse.Namespace, version: str, java: Path | None, prepared: object) -> dict | None:
+    """Отчёт версии, с которой сравниваем; None, если сравнивать не просили."""
+    if args.baseline == "no" or not (args.baseline or args.release or args.site):
+        return None
+    if args.baseline and args.baseline.endswith(".json"):
+        return json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    try:
+        prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
+        ready = args.out / prev / "report.json"
+        if ready.is_file() and not args.fresh:
+            return json.loads(ready.read_text(encoding="utf-8"))
+        old_home, old_source = prepared(prev)  # type: ignore[operator]
+    except (SystemExit, OSError, urllib.error.URLError, ValueError) as e:
+        raise Unavailable(str(e.code if isinstance(e, SystemExit) else e)) from e
+    base = scan(old_home, java, old_source, prev, args.keep, args.quick)
+    save(base, None, args.out / prev)
+    return base
+
+
+def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:
+    """Из-за чего выпуск нельзя публиковать: (сервер упал, {id: что не так}). Итог остаётся в rep["verdict"].
+
+    Проверки исходного кода и проверки, зависящие от скорости машины, не в счёт."""
+    was = {c["id"]: c["status"] for c in base["checks"]} if base else {}
+    by = {c["id"]: c for c in rep["checks"]}
+    down = [c["id"] for c in rep["checks"] if report.server_down(c) and was.get(c["id"]) != "fail"]
+    found = [(c["id"], f"проверка сломалась на ответе, {c['actual'][:300]}") for c in rep["checks"]
+             if c["cause"] == "scanner-crash" and c["status"] == "fail" and c["id"] not in was]
+    if diff:
+        found += [(i, "работало и перестало") for i in diff["regressed"] if by[i]["area"] != "source" and i not in down]
+        found += [(s["id"], s["what"]) for s in diff["schema"] if s["bad"]]
+        found += [(f["id"], "этой части ответа больше нет") for f in diff["fields"]]
+        if not down:  # после падения не выполнилось почти всё, причина уже названа
+            found += [(c["id"], "проверка раньше проходила, а теперь не выполнилась") for c in diff["vanished"] if not c["id"].startswith(report.LUCK)]
+    why: dict[str, str] = {}
+    for i, text in found:
+        why[i] = f"{why[i]}; {text}" if i in why else text
+    old = diff["old"] if diff else None
+    fine = {e["id"]: e["reason"] for e in accept if e["baseline"] == old and e["id"] in why}
+    why = {i: text for i, text in why.items() if i not in fine}
+    rep["verdict"] = {"down": down, "stops": why, "accepted": fine}
+    return down, why
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except SystemExit as exc:
+        if not isinstance(exc.code, str):
+            raise
+        print(exc.code, file=sys.stderr)
+        code = 4
+    except Exception:  # noqa: BLE001 - код 1 значит «отвалилось», сбой сканера с ним путать нельзя
+        traceback.print_exc()
+        code = 4
+    sys.exit(code)

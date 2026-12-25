@@ -23,6 +23,10 @@ VMARGS = ["-Xmx4g", "-XX:-OmitStackTraceInFastThrow", "-Dorg.osgi.framework.bund
 PREFS = "eclipse.preferences.version=1\nmcpDisabledTools=ask_workmate\nmcpToolPrefsMigration=15\n"
 
 
+class NoServer(Exception):
+    """EDT не подняла сервер MCP: это сбой проверяемой сборки, а не сканера."""
+
+
 def launcher(home: Path) -> Path:
     """Программа запуска внутри каталога EDT."""
     for name in ("1cedt.exe", "eclipsec.exe", "eclipse.exe") if WIN else ("1cedt", "eclipse", "Contents/MacOS/1cedt", "1cedt.app/Contents/MacOS/1cedt"):
@@ -80,7 +84,7 @@ class Edt:
             time.sleep(0.5)
         tail = self.log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
         self.stop()
-        raise SystemExit("EDT не подняла сервер MCP. Проверьте, что плагин EDT MCP Server установлен. Конец журнала:\n" + "\n".join(tail))
+        raise NoServer("EDT не подняла сервер MCP. Проверьте, что плагин EDT MCP Server установлен. Конец журнала:\n" + "\n".join(tail))
 
     def alive(self) -> bool:
         try:
