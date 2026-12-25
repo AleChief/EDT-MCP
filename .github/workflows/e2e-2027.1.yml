@@ -5,9 +5,9 @@ name: E2E 2027.1
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, ci/rsx-base]
   push:
-    branches: [master]
+    branches: [master, ci/rsx-base]
   workflow_dispatch: {}
 
 permissions:
