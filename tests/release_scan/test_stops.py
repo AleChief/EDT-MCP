@@ -16,7 +16,7 @@ from pathlib import Path
 
 import scan
 import sys
-from scanner import edits, http_checks, release, report
+from scanner import checks, edits, http_checks, release, report
 from scanner import edt as scanner_edt
 from scanner.client import Answer, Client, Hung
 from scanner.lab import Lab, fields, shape
@@ -609,6 +609,21 @@ class Steps(unittest.TestCase):
                 edits.git(lab, mock.Mock(ws=ws, files=Path(d) / "files"))
         by = {c["id"]: c["status"] for c in lab.checks}
         self.assertEqual((by["git.import"], by["git.switch"], by["compare.result"]), ("pass", "fail", "fail"))
+
+
+class Presence(unittest.TestCase):
+    def test_a_tool_missing_from_an_early_list_is_cleared_by_a_retry_that_lists_it(self) -> None:
+        def scanned(listed: bool) -> dict:
+            server = Fake(lambda tool, args: said("OK"))
+            if not listed:
+                del server.tools["list_projects"]
+            lab = Lab(server, [])
+            checks.base(lab)
+            return report.build(lab, {"tools": {}}, "1.0.0", "2026.2", 1.0)
+        first = scanned(False)
+        self.assertEqual(next(c for c in first["checks"] if c["id"] == "tool.list_projects.present")["status"], "fail")
+        report.confirm(first, scanned(True))
+        self.assertEqual(next(c for c in first["checks"] if c["id"] == "tool.list_projects.present")["status"], "pass")
 
 
 class Readiness(unittest.TestCase):

@@ -29,6 +29,8 @@ def base(lab: Lab) -> None:
             if t not in ("open_editor",):
                 lab.add(f"tool.{t}.present", "The tool is in tools/list", False, tool=t, area="tool", sev="crit", cause="tool-missing", expected="the tool is present", actual="it is not in tools/list")
             continue
+        # written when it passes too: a retry that lists the tool then clears a failure of a list that answered too early
+        lab.add(f"tool.{t}.present", "The tool is in tools/list", True, tool=t, area="tool", sev="crit", cause="tool-missing", expected="the tool is present")
         if t in BASE:
             a = lab.call(t, with_project(lab, t, BASE[t]), keep=t not in ("get_mcp_history", "get_server_status", "get_bm_activity", "get_edt_version"))
             lab.add(f"tool.{t}.works", "The tool answers its base call", not a.error, tool=t, area="tool", sev="crit", cause="answer-error", call=a, expected="a meaningful answer")
