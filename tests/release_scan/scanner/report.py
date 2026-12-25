@@ -139,8 +139,9 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
 
 
 def cut_short(rep: dict[str, Any]) -> bool:
-    """The scan did not reach the end: the server went down, a step broke or the reference configuration did not load."""
-    return any(server_down(c) or (c["cause"] == "scanner-crash" or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
+    """The scan did not reach the end or cannot be trusted: the server went down, a step broke, the scanner's
+    self-check failed or the reference configuration did not load."""
+    return any(server_down(c) or (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
 
 
 FAILURE_ONLY = ("timeout.", "contract.flag.", "contract.crash.")  # written only when a call of the tool failed

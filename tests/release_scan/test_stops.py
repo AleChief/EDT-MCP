@@ -517,6 +517,14 @@ class Previous(unittest.TestCase):
     def test_a_complete_report_is_taken_from_the_folder(self) -> None:
         self.assertEqual(self.ask(check("a")), "1.0.0")
 
+    def test_a_report_whose_self_check_failed_is_scanned_again(self) -> None:
+        self.assertIn("scanned again", self.ask(check("selftest.params", "fail", cause="scanner")))
+
+    def test_a_previous_version_that_failed_the_self_check_leaves_a_gap(self) -> None:
+        base = rep("1.0.0", check("selftest.params", "fail", cause="scanner"))
+        self.assertEqual(len(scan.gaps_of(rep("1.1.0"), base)), 1)
+        self.assertEqual(scan.gaps_of(rep("1.1.0"), rep("1.0.0")), [])
+
     def test_a_report_saved_by_another_version_of_the_scanner_is_scanned_again(self) -> None:
         self.assertIn("scanned again", self.ask(check("a"), scanner="0000000000000000"))
 

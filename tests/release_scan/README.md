@@ -38,7 +38,7 @@ problem needs its second run. The 1C platform is not installed, so the scan does
 | 0 | nothing broke | continues |
 | 1 | a regression: see "Stops the release" in the log | stops |
 | 2 | the server did not start, stopped answering, or crashed | stops |
-| 3 | not everything was checked: nothing broke in what ran, but a part of the scan did not run (a step or the scanner's self-check broke, or with nothing to compare a check could not read an answer) or the build could not be compared (the previous release did not download, or did not run to the end twice) | continues with a warning |
+| 3 | not everything was checked: nothing broke in what ran, but a part of the scan did not run (a step or the scanner's self-check broke, or with nothing to compare a check could not read an answer) or the build could not be compared (the previous release did not download, or twice did not run to the end or failed the self-check). The map names the reason at the top | continues with a warning |
 | 4 | the scanner itself crashed | stops |
 
 A check that the previous release passed and that now cannot read its answer counts as a regression: a changed answer

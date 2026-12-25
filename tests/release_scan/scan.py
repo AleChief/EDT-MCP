@@ -253,6 +253,8 @@ def main() -> int:
     except Unavailable as e:
         gaps.append(f"Nothing to compare with. {e}")
     rep, diff, down, broken = recheck(rep, base, accept, run)
+    gaps += gaps_of(rep, base)
+    rep["verdict"]["gaps"] = gaps  # shown on the map too
     folder = args.out / (re.sub(r"[^\w.-]", "_", rep["version"]) + ("-quick" if args.quick else ""))
     new = save(rep, diff, folder)
     print()
@@ -260,9 +262,6 @@ def main() -> int:
     print(f"\nReport: {folder / 'report.html'}")
     if new:
         print(f"Issue drafts for new causes ({len(new)}): {folder / 'new_issues'}")
-    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail"]
-    if base and cut_short(base):
-        gaps.append(f"The previous version {base['version']} did not reach the end, nothing to compare with")
     for text in gaps:
         print(f"Not everything was checked: {text}")
     for i, text in rep["verdict"]["stops"].items():
@@ -270,6 +269,14 @@ def main() -> int:
     for i, text in rep["verdict"]["accepted"].items():
         print(f"Accepted as intended: {i}: {text}")
     return 2 if down else 1 if broken else 3 if gaps else 0
+
+
+def gaps_of(rep: dict, base: dict | None) -> list[str]:
+    """What was not checked: a broken step or self-check, a reference configuration that did not load, a previous version cut short."""
+    gaps = [f"{c['title']}. {c['actual']}" for c in rep["checks"] if (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail"]
+    if base and cut_short(base):
+        gaps.append(f"The previous version {base['version']} did not run to the end or failed the scanner's self-check, so the comparison is incomplete")
+    return gaps
 
 
 def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tuple[dict, dict | None, list[str], dict[str, str]]:
