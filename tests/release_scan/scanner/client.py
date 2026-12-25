@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -56,19 +57,53 @@ class Answer:
         return self.text + ("\n" + extra if extra and extra != self.text else "")
 
 
+def socket_of(r: Any) -> socket.socket | None:
+    """The socket under a response: HTTPResponse, then its buffered reader, then the socket reader."""
+    x = r
+    for _ in range(5):
+        if isinstance(x, socket.socket):
+            return x
+        x = getattr(x, "fp", None) or getattr(x, "raw", None) or getattr(x, "_sock", None)
+        if x is None:
+            return None
+    return None
+
+
 def read(r: Any, end: float, limit: float) -> str:
-    """The whole body by a deadline: the socket timeout restarts on every byte, so keep-alive lines could hold a hung call forever."""
+    """The whole body by a deadline. The socket timeout restarts on every byte, and read1 can block inside the chunk
+    framing, so a timer shuts the socket down at the deadline instead of a check between reads."""
+    sock, fired = socket_of(r), threading.Event()
+
+    def stop() -> None:
+        fired.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)  # type: ignore[union-attr]
+        except OSError:
+            pass
+    timer = threading.Timer(max(0.0, end - time.monotonic()), stop) if sock else None
+    if timer:
+        timer.daemon = True
+        timer.start()
+    late = f"the answer did not end in {limit:.0f} s"
     body = b""
-    while True:
-        chunk = r.read1(65536)
-        if not chunk:
-            want = r.headers.get("Content-Length") or ""
-            if want.isdigit() and len(body) < int(want):  # read1 hands over what came, without a word
-                raise http.client.IncompleteRead(body, int(want) - len(body))
-            return body.decode("utf-8", "replace")
-        body += chunk
-        if time.monotonic() > end:
-            raise TimeoutError(f"the answer did not end in {limit:.0f} s")
+    try:
+        while True:
+            chunk = r.read1(65536)
+            if fired.is_set() or time.monotonic() > end:
+                raise TimeoutError(late)
+            if not chunk:
+                want = r.headers.get("Content-Length") or ""
+                if want.isdigit() and len(body) < int(want):  # read1 hands over what came, without a word
+                    raise http.client.IncompleteRead(body, int(want) - len(body))
+                return body.decode("utf-8", "replace")
+            body += chunk
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        if fired.is_set() and not isinstance(e, TimeoutError):
+            raise TimeoutError(late) from e
+        raise
+    finally:
+        if timer:
+            timer.cancel()
 
 
 class Cut(OSError):
@@ -132,11 +167,16 @@ class Client:
         text = text.strip()
         if text.startswith("{"):
             try:
-                return json.loads(text)
+                d = json.loads(text)
             except ValueError:
                 if status == 200:
                     raise Cut(f"the answer ended before the reply was complete: {text[-200:]}") from None
                 return {"error": {"code": status, "message": f"HTTP {status}, not JSON: {text[:300]}"}}
+            if isinstance(d, dict) and ("result" in d or "error" in d):
+                return d
+            if status == 200:
+                raise Cut(f"the answer is not a JSON-RPC reply: {text[:200]}")
+            return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
         for line in reversed(text.splitlines()):
             if line.startswith("data:"):
                 try:

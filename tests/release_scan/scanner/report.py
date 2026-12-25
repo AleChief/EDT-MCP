@@ -146,18 +146,33 @@ def cut_short(rep: dict[str, Any]) -> bool:
 FAILURE_ONLY = ("timeout.", "contract.flag.", "contract.crash.")  # written only when a call of the tool failed
 
 
+def called(run: dict[str, Any], tool: str | None) -> bool:
+    """The run called the tool: an answer it kept, or a check that ran on a call of it. A skipped check names a tool it did not call."""
+    return any(a.get("tool") == tool for a in run.get("answers", {}).values()) or any(
+        x["status"] != "skip" and isinstance(x.get("call"), dict) and x["call"].get("tool") == tool for x in run["checks"])
+
+
 def once(c: dict[str, Any], run: dict[str, Any]) -> bool:
     """A check missing from a run that reached the end did not fail there: a failure-only check of a tool the run called, or a broken step."""
     if cut_short(run):
         return False
     if c["id"].startswith(FAILURE_ONLY):
-        return any(x.get("tool") == c.get("tool") and not x["id"].startswith(FAILURE_ONLY) for x in run["checks"])
+        return called(run, c.get("tool"))
     return c["cause"] == "scanner-crash"
+
+
+def confirm_schema(diff: dict[str, Any], other: dict[str, Any]) -> None:
+    """A schema change stops the release only if the second run shows it too: tools/list may answer before every tool is ready."""
+    seen = {(s["id"], s["what"].split(":")[0]) for s in other["schema"] if s["bad"]}
+    for s in diff["schema"]:
+        if s["bad"] and (s["id"], s["what"].split(":")[0]) not in seen:
+            s.update(bad=False, flaky=True)
 
 
 def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
     """Only what failed both times counts as a failure. The rest is marked as flaky."""
     mine, other = {c["id"] for c in rep["checks"]}, {c["id"]: c for c in again["checks"]}
+    first = {"checks": [dict(c) for c in rep["checks"]], "answers": dict(rep["answers"])}  # as the first run ended, before the retry changes it
     flaky = {"status": "pass", "flaky": True, "note": "Passed in one run of two."}
     for c in rep["checks"]:
         twin = other.get(c["id"])
@@ -166,7 +181,7 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
         elif c["status"] == "skip" and twin and twin["status"] == "pass":  # it ran the second time
             c.update(flaky)
     # If a step broke once, its checks did not run in the first run: take them from the second.
-    taken = [{**c, **flaky} if c["status"] == "fail" and once(c, rep) and c["cause"] != "scanner-crash" else c
+    taken = [{**c, **flaky} if c["status"] == "fail" and once(c, first) and c["cause"] != "scanner-crash" else c
              for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"]
     rep["checks"] = sorted(rep["checks"] + taken, key=lambda c: c["id"])
     for key, a in rep["answers"].items():

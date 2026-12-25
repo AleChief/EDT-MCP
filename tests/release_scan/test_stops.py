@@ -187,6 +187,23 @@ class Retry(unittest.TestCase):
         self.assertIn("schema.t.tz", scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1])
         self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}))
 
+    def test_a_schema_change_the_retry_does_not_show_does_not_stop(self) -> None:
+        base = rep("1.0.0", check("import.demo"))
+        base["schema"]["t"]["params"]["q"]["enum"] = ["a", "b"]
+        for change in ("type", "enum", "required"):
+            with self.subTest(change):
+                first, again = copy.deepcopy(base), copy.deepcopy(base)
+                first["version"] = again["version"] = "1.1.0"
+                q = first["schema"]["t"]["params"]["tz"]
+                if change == "type":
+                    q["type"] = "integer"
+                elif change == "enum":
+                    first["schema"]["t"]["params"]["q"]["enum"] = ["a"]
+                else:
+                    first["schema"]["t"]["required"] = ["q", "tz"]
+                self.assertTrue(scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1], "the change alone stops")
+                self.assertEqual(scan.recheck(first, base, [], lambda: copy.deepcopy(again))[2:], ([], {}))
+
     def test_a_check_that_passed_and_then_was_skipped_twice_stops(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("a"))
         first = rep("1.1.0", check("import.demo"), check("a", "skip"))
@@ -245,6 +262,16 @@ class Step(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             self.run_step(False, ConnectionResetError("reset"))
 
+    def test_a_server_down_for_a_moment_is_recorded_when_first_seen(self) -> None:
+        answers = iter([False, True])
+        lab, edt = self.Lab(), type("E", (), {"alive": lambda self: next(answers)})()
+
+        def fail() -> None:
+            raise ConnectionResetError("reset")
+        with self.assertRaises(ConnectionError):
+            scan.run_step(lab, edt, "answers", fail, lambda: lab.add("after"))  # type: ignore[arg-type]
+        self.assertEqual(lab.ids, ["server.alive"])
+
     def test_a_hung_call_ends_the_scan(self) -> None:
         with self.assertRaises(Hung):
             self.run_step(True, Hung("hung"))
@@ -252,9 +279,13 @@ class Step(unittest.TestCase):
 
 class Confirm(unittest.TestCase):
     def test_a_failure_only_check_missing_from_a_complete_retry_did_not_fail(self) -> None:
-        for retry, status in (((check("a"), check("t.ok", tool="t")), "pass"), ((check("a"),), "fail")):
+        skipped = check("param.t.q", "skip", tool="t", param="q", cause="no-check")
+        for retry, answers, status in (((check("a"),), True, "pass"), ((check("a"), skipped), False, "fail")):
             first = rep("1.0.0", check("a"), check("t.ok", tool="t"), check("contract.crash.t", "fail", tool="t", area="contract"))
-            report.confirm(first, rep("1.0.0", *retry))
+            again = rep("1.0.0", *retry)
+            if not answers:  # only a skipped check names t: nothing called it
+                again["answers"] = {}
+            report.confirm(first, again)
             crash = next(c for c in first["checks"] if c["id"] == "contract.crash.t")
             self.assertEqual(crash["status"], status, "the retry did not call t, so it proves nothing" if status == "fail" else "")
 
@@ -262,6 +293,11 @@ class Confirm(unittest.TestCase):
         first = rep("1.0.0", check("import.demo"), check("set.F"), check("set.F.p", "fail", cause="property-lost"))
         report.confirm(first, rep("1.0.0", check("import.demo"), check("set.F")))
         self.assertEqual(next(c for c in first["checks"] if c["id"] == "set.F.p")["status"], "fail")
+
+    def test_a_failure_only_check_seen_only_in_the_retry_stays_when_the_first_run_was_cut_short(self) -> None:
+        first = rep("1.0.0", check("t.ok", tool="t"), check("scanner.answers.3", **CRASH))
+        report.confirm(first, rep("1.0.0", check("t.ok", tool="t"), check("contract.crash.t", "fail", tool="t", area="contract")))
+        self.assertEqual(next(c for c in first["checks"] if c["id"] == "contract.crash.t")["status"], "fail")
 
     def test_a_failure_only_check_seen_only_in_the_retry_did_not_fail(self) -> None:
         first = rep("1.0.0", check("a", "fail"), check("t.ok", tool="t"))
@@ -308,10 +344,31 @@ class Shape(unittest.TestCase):
 class Server(http.server.BaseHTTPRequestHandler):
     """POST answers with headers and then only keep-alive lines, or cut off midway; GET /health as the class says."""
     health = True
-    cut = ""  # "length": a body shorter than Content-Length; "prefix": a JSON prefix and EOF; "sse": keep-alive lines and EOF
+    cut = ""  # "length": a body shorter than Content-Length; "prefix": a JSON prefix and EOF; "sse": keep-alive lines and EOF;
+    # "empty" and "note": complete JSON that is not a reply; "chunk": a chunk-size line that never ends
 
     def do_POST(self) -> None:
         mode = type(self).cut
+        if mode in ("empty", "note"):
+            body = b"{}" if mode == "empty" else b'{"jsonrpc": "2.0", "method": "notifications/message", "params": {}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if mode == "chunk":
+            self.send_response(503 if type(self).health is None else 200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"0")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            return
         if mode:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream" if mode == "sse" else "application/json")
@@ -391,6 +448,27 @@ class Calls(unittest.TestCase):
         status, text = http_checks.raw(f"http://127.0.0.1:{self.http.server_address[1]}/mcp", {}, {}, limit=0.5)
         self.assertEqual(status, 0, text)
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_a_complete_json_that_is_not_a_reply_is_an_unanswered_call(self) -> None:
+        for mode in ("empty", "note"):
+            with self.subTest(mode):
+                self.client.unanswered = 0
+                self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = mode, True
+                self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+                self.http.RequestHandlerClass.health = False
+                with self.assertRaises(Hung):
+                    self.client.rpc("tools/call")
+
+    def test_a_chunk_line_that_never_ends_is_held_to_the_deadline(self) -> None:
+        url = f"http://127.0.0.1:{self.http.server_address[1]}/mcp"
+        for health in (True, None):  # a 200 and a 503
+            with self.subTest(health):
+                self.client.unanswered = 0
+                self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = "chunk", health
+                start = time.monotonic()
+                self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+                self.assertEqual(http_checks.raw(url, {}, {}, limit=0.5)[0], 0)
+                self.assertLess(time.monotonic() - start, 3.5)
 
     def test_an_error_body_that_never_ends_is_held_to_the_deadline(self) -> None:
         self.http.RequestHandlerClass.health = None

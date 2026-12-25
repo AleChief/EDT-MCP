@@ -173,14 +173,19 @@ def run_step(lab: Lab, edt: Edt, title: str, *run: object) -> None:
             raise
         except Exception as e:  # noqa: BLE001 - a step broken by a new kind of answer is a failure, not a reason to stop the scanner
             if isinstance(e, ConnectionError) and not edt.alive():
-                break  # the check below records the server going down
+                server_gone(lab, title)  # recorded now: the server may answer again a moment later
+                raise ConnectionError(title) from e
             where = getattr(f, "__name__", "")
             lab.add(f"scanner.{title}.{n}", f"Step '{title}' ran to the end", False, area="tool", sev="crit", cause="scanner-crash", table="Workspace",
                     expected="the step is completed", actual=f"{where} {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
     print(f"  {title}: {time.monotonic() - t:.0f} s", flush=True)
     if not edt.alive():
-        lab.add("server.alive", f"EDT responds after step '{title}'", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
+        server_gone(lab, title)
         raise ConnectionError(title)
+
+
+def server_gone(lab: Lab, title: str) -> None:
+    lab.add("server.alive", f"EDT responds after step '{title}'", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
 
 
 def save(rep: dict, diff: dict | None, folder: Path) -> list[Path]:
@@ -282,6 +287,8 @@ def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tu
         else:
             report.confirm(rep, again)  # a retry that did not reach the end clears only what it passed
         diff = report.compare(rep, base) if base else None
+        if diff and not (down or down_again):
+            report.confirm_schema(diff, report.compare(again, base))  # type: ignore[arg-type]
         down, broken = stops(rep, base, diff, accept)
     return rep, diff, down, broken
 
