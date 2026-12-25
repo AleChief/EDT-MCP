@@ -1,0 +1,122 @@
+"""Клиент MCP по HTTP: одна сессия, один запрос за раз, ответы разобраны в текст, структуру и признак ошибки."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from .names import PATH, address
+
+PROTOCOL = "2025-11-25"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # сервер свой, прокси не нужен
+BUSY = re.compile(r"(?i)project is building|still being computed|project is restarting|not ready yet")
+JOB = re.compile(r"\*\*Pending:\*\*|# Background job: running")
+JOB_ID = re.compile(r"jobId[\"'`:* ]+([0-9A-Za-z][0-9A-Za-z._-]{5,})")
+
+
+def canon(text: str) -> str:
+    return PATH.sub(lambda m: address(m[0]), text)
+
+
+class Answer:
+    def __init__(self, raw: dict[str, Any], seconds: float = 0.0):
+        self.raw, self.seconds = raw, seconds
+        res = raw.get("result") or {}
+        self.rpc = raw.get("error")
+        self.error = bool(res.get("isError")) or bool(self.rpc)
+        self.silent = bool(self.rpc) and self.rpc.get("code") == "silent"
+        self.data = res.get("structuredContent")
+        parts = []
+        self.image = b""
+        for c in res.get("content") or []:
+            r = c.get("resource") or {}
+            parts.append(c.get("text") or r.get("text") or "")
+            if r.get("blob") or c.get("data"):
+                self.image = (r.get("blob") or c.get("data")).encode()
+        self.text = "\n".join(p for p in parts if p) or (str(self.rpc.get("message")) if self.rpc else "")
+
+    @property
+    def d(self) -> dict[str, Any]:
+        return self.data if isinstance(self.data, dict) else {}
+
+    @property
+    def t(self) -> str:
+        """Текст, где адреса модулей приведены к одному виду: CommonModules/X/Module.bsl → CommonModule.X Module."""
+        return canon(self.text)
+
+    def full(self) -> str:
+        """Текст и структура вместе: где бы сервер ни написал ответ, он здесь."""
+        extra = json.dumps(self.data, ensure_ascii=False) if self.data is not None else ""
+        return self.text + ("\n" + extra if extra and extra != self.text else "")
+
+
+class Client:
+    def __init__(self, port: int, timeout: float = 120, path: str = "/mcp"):
+        self.url, self.timeout = f"http://127.0.0.1:{port}{path}", timeout
+        self.session, self.n = "", 0
+        self.lock = threading.Lock()
+        self.tools: dict[str, dict] = {}
+
+    def post(self, message: dict[str, Any], timeout: float | None = None) -> tuple[int, dict[str, str], str]:
+        head = {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": PROTOCOL}
+        if self.session:
+            head["Mcp-Session-Id"] = self.session
+        req = urllib.request.Request(self.url, json.dumps(message).encode("utf-8"), head)
+        try:
+            with OPENER.open(req, timeout=timeout or self.timeout) as r:
+                return r.status, dict(r.headers), r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
+
+    def rpc(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
+        with self.lock:
+            self.n += 1
+            n = self.n
+        start = time.monotonic()
+        try:
+            status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
+        except OSError as e:  # зависший вызов — это результат проверки, а не повод остановить сканер
+            return {"error": {"code": "silent", "message": f"Нет ответа за {time.monotonic() - start:.0f} с: {e}"}}
+        sid = next((v for k, v in head.items() if k.lower() == "mcp-session-id"), "")
+        if sid:
+            self.session = sid
+        text = text.strip()
+        if text.startswith("{"):
+            return json.loads(text)
+        for line in reversed(text.splitlines()):
+            if line.startswith("data:"):
+                d = json.loads(line[5:].strip() or "null")
+                if isinstance(d, dict) and ("result" in d or "error" in d):
+                    return d
+        return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
+
+    def open(self) -> dict[str, Any]:
+        self.session = ""
+        r = self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "edt-mcp-map", "version": "1"}})
+        self.post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        self.tools = {t["name"]: t for t in self.rpc("tools/list").get("result", {}).get("tools", [])}
+        return r.get("result", {})
+
+    def call(self, tool: str, args: dict[str, Any] | None = None, timeout: float | None = None, follow: bool = True) -> Answer:
+        t = time.monotonic()
+        a = Answer(self.rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout), 0)
+        while follow and a.error and BUSY.search(a.text) and time.monotonic() < t + 60:  # EDT пересчитывает модель и честно просит повторить
+            time.sleep(0.4)
+            a = Answer(self.rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout), 0)
+        limit = t + (timeout or self.timeout)
+        while follow and not a.error and tool != "get_job_status" and time.monotonic() < limit:  # долгие операции отвечают номером задания
+            running = JOB.search(a.text) or (isinstance(a.data, dict) and a.data.get("status") == "running" and a.data.get("jobId"))
+            m = JOB_ID.search(a.full())
+            if not running or not m:
+                break
+            job = Answer(self.rpc("tools/call", {"name": "get_job_status", "arguments": {"jobId": m[1], "waitSeconds": 20}}, 60))
+            if "Background job: running" not in job.text and "Background job: queued" not in job.text:
+                a = job
+                break
+        a.seconds = time.monotonic() - t
+        return a

@@ -1,0 +1,10 @@
+[
+  {"url": "https://github.com/DitriXNew/EDT-MCP/issues/1596", "title": "get_metadata_details: показывать имена, которые нужны следующему вызову", "checks": ["card.ws"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/issues/1590", "title": "Обрезанный или неполный ответ о метаданных выглядит полным", "checks": ["basic.FunctionalOption.*", "address.FunctionalOption.*"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/issues/1589", "title": "Инструменты проекта: область, язык или состояние сборки не учтены, а ответ успешный", "checks": ["fresh.get_problem_summary", "fresh.get_project_errors"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/issues/1591", "title": "Конфигурация и расширение: ответ по одному проекту выдан за весь объект", "checks": ["ext.*"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/pull/1493", "title": "Исправлено на master: неизвестная версия протокола отвергается (issue 1380)", "checks": ["http.version"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/pull/1581", "title": "Исправлено на master: у подписки видны событие и обработчик", "checks": ["basic.EventSubscription.*"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/pull/1495", "title": "Исправлено на master: неразрешённые вызовы названы", "checks": ["calls.variable"]},
+  {"url": "https://github.com/DitriXNew/EDT-MCP/blob/v2.33.0/mcp/bundles/com.ditrix.edt.mcp.server/src/com/ditrix/edt/mcp/server/tags/ui/TagDecorationRefresh.java#L35", "title": "Замечено раньше: метки обновляются не из потока окна. Разбор в конце ERRORS.md", "checks": ["log.SWTException.TagDecorationRefresh.schedule"]}
+]

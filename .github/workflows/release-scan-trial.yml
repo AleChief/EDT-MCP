@@ -1,0 +1,51 @@
+name: Release scan trial
+
+on:
+  push:
+    branches: ['ci/scan-*']
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Install Xvfb and GTK runtime
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/microsoft-prod.list || true
+          sudo apt-get update || true
+          for p in xvfb libgtk-3-0t64 libxtst6 libgl1 libasound2t64 libsecret-1-0 libnss3 libwebkit2gtk-4.1-0 fonts-dejavu; do
+            sudo apt-get install -y --no-install-recommends "$p" 2>/dev/null || true
+          done
+          sudo apt-get install -y --no-install-recommends xvfb
+      - name: Restore EDT base
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: tests/release_scan/cache/edt-2026.2
+          key: release-scan-edt-2026.2-v1
+      - name: Scan
+        run: |
+          code=0
+          start=$(date +%s)
+          python3 tests/release_scan/scan.py --edt-version 2026.2 --java "$JAVA_HOME" --release 2.33.0 --baseline 2.32.1 2>&1 | tee scan.log || code=$?
+          code=${PIPESTATUS[0]}
+          echo "exit=$code seconds=$(( $(date +%s) - start ))" | tee -a scan.log
+          df -h . | tee -a scan.log
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scan-trial
+          path: |
+            scan.log
+            tests/release_scan/results/
+            tests/release_scan/cache/*.log
+            tests/release_scan/cache/*/install.log
+          if-no-files-found: warn
