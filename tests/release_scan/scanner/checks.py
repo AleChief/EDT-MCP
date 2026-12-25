@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from . import bsltext, model as m
-from .effects import BASE, CALL_LINES, CALLS, COMMON, DEMO, EFFECTS, EXT, FORM, ORDER, ORDERS, PRICES, SCHEMA, TRICKY, col, heads, n, rows
+from .effects import BASE, CALL_LINES, CALLS, COMMON, DEMO, EFFECTS, EXT, FORM, ORDER, ORDERS, PRICES, SCHEMA, col, rows
 from .lab import Lab
 from .names import of_dump
 from .report import enum, kind
@@ -68,13 +67,13 @@ def uncovered(lab: Lab) -> None:
 
 def negative(lab: Lab) -> None:
     """Typos: an unknown parameter, a wrong enum value, an unknown project, a name that does not exist."""
-    dummy = {"string": "Проба", "integer": 1, "boolean": True, "array": [], "object": {}, "number": 1}
+    dummy = {"string": "Probe", "integer": 1, "boolean": True, "array": [], "object": {}, "number": 1}
     for t in lab.schema:  # writing tools: the project does not exist, so they cannot write anything
         if t in BASE or not lab.has(t, "projectName") or t == "ask_workmate" or t.startswith(("create_project", "import_")):  # these create a project themselves
             continue
-        req = {p: (enum(s) or [dummy.get(kind(s), "Проба")])[0] for p, s in lab.params(t).items() if p in lab.schema[t]["required"]}
-        a = lab.call(t, {**req, "projectName": "НетПроекта"}, follow=False)
-        if a.error and "НетПроекта" in a.text or not a.error:
+        req = {p: (enum(s) or [dummy.get(kind(s), "Probe")])[0] for p, s in lab.params(t).items() if p in lab.schema[t]["required"]}
+        a = lab.call(t, {**req, "projectName": "NoSuchProject"}, follow=False)
+        if a.error and "NoSuchProject" in a.text or not a.error:
             lab.add(f"project.{t}", "An unknown project is refused", a.error, tool=t, param="projectName", area="param", sev="major", cause="bad-project", call=a, expected="a refusal that names the project")
     for t, args in BASE.items():
         if not lab.has(t):
@@ -83,25 +82,25 @@ def negative(lab: Lab) -> None:
         b = lab.call(t, full)
         if b.error:
             continue
-        a = lab.call(t, {**full, "опечатка": 1})
-        lab.add(f"extra.{t}", "An unknown parameter is reported", None if a.image else "опечатка" in a.full(), note="the answer is just an image, it has no text" if a.image else "", tool=t, area="param", sev="minor", cause="extra-param", call=a, expected="a warning or a refusal with the parameter name")
+        a = lab.call(t, {**full, "typo_param": 1})
+        lab.add(f"extra.{t}", "An unknown parameter is reported", None if a.image else "typo_param" in a.full(), note="the answer is just an image, it has no text" if a.image else "", tool=t, area="param", sev="minor", cause="extra-param", call=a, expected="a warning or a refusal with the parameter name")
         for p, s in props.items():
             if s.get("enum") and p != "responseFormat":  # the guide promises the default format for it
-                a = lab.call(t, {**full, p: "нет_такого"})
-                lab.add(f"typo.{t}.{p}", f"{p}: a wrong value is reported", a.error or "нет_такого" in a.full(), tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="a refusal with the list of allowed values")
+                a = lab.call(t, {**full, p: "no_such_value"})
+                lab.add(f"typo.{t}.{p}", f"{p}: a wrong value is reported", a.error or "no_such_value" in a.full(), tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="a refusal with the list of allowed values")
             if p == "moduleType" and "fqn" in args:
-                a = lab.call(t, {**full, p: "НетТакогоВида"})
+                a = lab.call(t, {**full, p: "NoSuchKind"})
                 lab.add(f"typo.{t}.{p}", f"{p}: a wrong module type is reported", a.error, tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="a refusal with the list of types")
         if "projectName" in props and t not in ("get_check_description", "get_event_log"):  # the guide: no project is needed with checkId and logDir
-            a = lab.call(t, {**full, "projectName": "НетПроекта"})
-            lab.add(f"project.{t}", "An unknown project is refused", a.error and "НетПроекта" in a.text, tool=t, param="projectName", area="param", sev="major", cause="bad-project" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that names the project")
+            a = lab.call(t, {**full, "projectName": "NoSuchProject"})
+            lab.add(f"project.{t}", "An unknown project is refused", a.error and "NoSuchProject" in a.text, tool=t, param="projectName", area="param", sev="major", cause="bad-project" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that names the project")
         name = next((p for p in ("fqn", "objectFqn", "subsystemFqn", "symbol", "methodName") if p in args), None)
         if name:
-            wrong = {"fqn": re.sub(r"[^.]+$", "НетТакого", args.get("fqn", "")), "objectFqn": "Catalog.НетТакого", "subsystemFqn": "Subsystem.НетТакого", "symbol": "Catalog.НетТакого", "methodName": "НетТакого"}[name]
+            wrong = {"fqn": re.sub(r"[^.]+$", "NoSuchName", args.get("fqn", "")), "objectFqn": "Catalog.NoSuchName", "subsystemFqn": "Subsystem.NoSuchName", "symbol": "Catalog.NoSuchName", "methodName": "NoSuchName"}[name]
             a = lab.call(t, {**full, name: wrong})
-            lab.add(f"unknown.{t}.{name}", f"{name}: a name that does not exist is refused", a.error and "НетТакого" in a.text, tool=t, param=name, area="param", sev="major", cause="unknown-name" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that quotes the name")
+            lab.add(f"unknown.{t}.{name}", f"{name}: a name that does not exist is refused", a.error and "NoSuchName" in a.text, tool=t, param=name, area="param", sev="major", cause="unknown-name" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that quotes the name")
     a = lab.call("list_modules", {**NO, "moduleType": "ObjectModule", "metadataType": "documents"})
-    lab.try_("typo.go_to_definition.lone", "go_to_definition: moduleType without fqn is not silently ignored", lambda x: x.error or "moduleType" in x.full(), lab.call("go_to_definition", {**NO, "symbol": "Цены.Курс", "moduleType": "НетТакогоВида"}), tool="go_to_definition", param="moduleType", area="param", sev="minor", cause="bad-value", expected="a refusal or a note that the parameter was not used")
+    lab.try_("typo.go_to_definition.lone", "go_to_definition: moduleType without fqn is not silently ignored", lambda x: x.error or "moduleType" in x.full(), lab.call("go_to_definition", {**NO, "symbol": "Цены.Курс", "moduleType": "NoSuchKind"}), tool="go_to_definition", param="moduleType", area="param", sev="minor", cause="bad-value", expected="a refusal or a note that the parameter was not used")
 
 
 # ─────────────────────────────── metadata ─────────────────────────────────
@@ -120,7 +119,7 @@ def objects(lab: Lab) -> None:
     for o in m.OBJECTS:
         full = f"{o.kind}.{o.name}"
         mine = [r for r in listed if r["Name"] == o.name and r["Type"] == o.kind]
-        lab.add(f"kind.{o.kind}.список.{o.name}", f"{full}: is in the list of objects", bool(mine) and mine[0]["Synonym"] == o.syn, tool="get_metadata_objects", sev="major", cause="list-objects", expected=f"a row with the synonym '{o.syn}'", actual=str(mine))
+        lab.add(f"kind.{o.kind}.list.{o.name}", f"{full}: is in the list of objects", bool(mine) and mine[0]["Synonym"] == o.syn, tool="get_metadata_objects", sev="major", cause="list-objects", expected=f"a row with the synonym '{o.syn}'", actual=str(mine))
         if mine:
             for flag, kinds in (("ObjectModule", ("ObjectModule", "RecordSetModule", "ValueManagerModule", "CommandModule", "Module")), ("ManagerModule", ("ManagerModule",))):
                 have = any(f"{full} {k}" in files for k in kinds)
@@ -187,7 +186,7 @@ def forms(lab: Lab) -> None:
     for k, words in {"items": ["Контрагент", "Покупатель | клиент", "ГруппаШапка", "СтраницаТовары", "ТоварыНоменклатура", "Просто надпись"], "attributes": ["Объект | ", "Подбор", "Остаток"], "handlers": ["КонтрагентПриИзменении", "ТоварыПриОкончанииРедактирования", "ПриСозданииНаСервере"], "commands": ["ЗаполнитьТовары"]}.items():
         miss = [w for w in words if w not in a.text.replace("\\|", "|")]
         lab.add(f"form.{k}", f"Form structure: {k}", not miss, tool="get_metadata_details", cause="form-content", call=a, expected="includes " + ", ".join(miss or words))
-    a = lab.call("get_form_layout_snapshot", {**NO, "fqn": "Catalog.Нет.Form.Нет"})
+    a = lab.call("get_form_layout_snapshot", {**NO, "fqn": "Catalog.Missing.Form.Missing"})
     lab.add("flag.layout", "A refusal is flagged as an error", a.error, tool="get_form_layout_snapshot", param="fqn", area="contract", cause="not-flagged", call=a, expected="isError: true, as docs/output-formats.md promises")
     a = lab.call("validate_query", {**NO, "fqn": ORDERS})
     lab.add("query.module", "A query from a module string is validated together with its line breaks", a.d["queries"][0]["valid"] is True and "Справочник.Номенклатура" in a.full() if a.d.get("queries") else False, tool="validate_query", param="fqn", cause="query-verdict", call=a, expected="a valid query to the catalog Номенклатура")
@@ -203,16 +202,16 @@ def modules(lab: Lab) -> None:
             continue
         name = of_dump(p)
         fqn, kind = name.rsplit(" ", 1)
-        lab.add(f"module.{name}.список", f"{name}: is in the list of modules", name in listed, tool="list_modules", cause="module-missing", expected=name, actual="it is not in the list")
+        lab.add(f"module.{name}.list", f"{name}: is in the list of modules", name in listed, tool="list_modules", cause="module-missing", expected=name, actual="it is not in the list")
         want = [(x["name"], x["line"] + 1, x["last"] + 1) for x in bsltext.methods(text)]  # type: ignore[arg-type]
         a = lab.call("get_module_structure", {**NO, "fqn": fqn, "moduleType": kind})
         got = [(r["Name"], *(int(x) for x in r["Lines"].split("-"))) for r in rows(a.t, "Lines")]
         same = [x[0] for x in got] == [x[0] for x in want] and all(g[1] <= w[1] and g[2] == w[2] for g, w in zip(got, want))
-        lab.add(f"module.{name}.структура", f"{name}: methods and lines match the text", same, tool="get_module_structure", cause="structure-wrong", call=a, expected=str(want), actual=str(got)[:900])
+        lab.add(f"module.{name}.structure", f"{name}: methods and lines match the text", same, tool="get_module_structure", cause="structure-wrong", call=a, expected=str(want), actual=str(got)[:900])
         mark = re.search(r"Маркер[0-9a-f]{8}", text)  # type: ignore[arg-type]
         if mark:
             a = lab.call("search_in_code", {**NO, "query": mark[0], "outputMode": "lines"})
-            lab.add(f"module.{name}.поиск", f"{name}: the unique word is found", name in a.t, tool="search_in_code", cause="search-miss", call=a, expected=name)
+            lab.add(f"module.{name}.search", f"{name}: the unique word is found", name in a.t, tool="search_in_code", cause="search-miss", call=a, expected=name)
 
 
 def calls(lab: Lab) -> None:
@@ -220,8 +219,8 @@ def calls(lab: Lab) -> None:
     g, r = lab.call("get_method_call_hierarchy", {**NO, "fqn": PRICES, "methodName": "Пересчитать"}, keep=True), lab.call("find_references", {**NO, "objectFqn": PRICES}, keep=True)
     lines, refs = [int(x) for x in col(g, "Line")], [int(x) for x in re.findall(r"Line (\d+)", r.text)]
     for title, shown, ln in zip(("Прямо", "ДваРаза, первый", "ДваРаза, второй", "ДругимРегистром"), ("Прямо", "ДваРаза, first", "ДваРаза, second", "ДругимРегистром"), CALL_LINES):
-        lab.add(f"calls.{title}.дерево", f"The call '{shown}' is among the callers", ln in lines, tool="get_method_call_hierarchy", cause="calls-missing", call=g, expected=f"line {ln}")
-        lab.add(f"calls.{title}.ссылки", f"The call '{shown}' is among the references", ln in refs, tool="find_references", cause="calls-missing", call=r, expected=f"line {ln}")
+        lab.add(f"calls.{title}.hierarchy", f"The call '{shown}' is among the callers", ln in lines, tool="get_method_call_hierarchy", cause="calls-missing", call=g, expected=f"line {ln}")
+        lab.add(f"calls.{title}.references", f"The call '{shown}' is among the references", ln in refs, tool="find_references", cause="calls-missing", call=r, expected=f"line {ln}")
     wrong = [x for x in lines[:4] + refs if x not in CALL_LINES]
     lab.add("calls.extra", "No calls from strings, comments and a parameter with the same name", not wrong, tool="get_method_call_hierarchy", cause="calls-extra", call=g, expected=str(CALL_LINES), actual=str(wrong))
     lab.add("calls.variable", "A call through a variable is reported", "ЧерезПеременную" in g.text, tool="get_method_call_hierarchy", cause="calls-variable", sev="minor", call=g, expected="the method ЧерезПеременную among the unresolved calls")
@@ -244,17 +243,17 @@ def calls(lab: Lab) -> None:
 
 def queries(lab: Lab) -> None:
     """The verdict on queries whose validity is known."""
-    good = {"поля и отбор": "ВЫБРАТЬ ПЕРВЫЕ 10 К.Ссылка КАК Ссылка, К.ИНН ИЗ Справочник.Контрагенты КАК К ГДЕ К.ИНН ПОДОБНО &Маска", "табличная часть": "ВЫБРАТЬ Т.Номенклатура, СУММА(Т.Количество) КАК Кол ИЗ Документ.ЗаказПокупателя.Товары КАК Т СГРУППИРОВАТЬ ПО Т.Номенклатура",
-            "остатки": "ВЫБРАТЬ О.Склад, О.КоличествоОстаток ИЗ РегистрНакопления.ТоварыНаСкладах.Остатки(&Дата, Склад = &Склад) КАК О", "срез последних": "ВЫБРАТЬ Ц.Цена ИЗ РегистрСведений.ЦеныНоменклатуры.СрезПоследних(&Дата, ВидЦены = ЗНАЧЕНИЕ(Перечисление.ВидыЦен.Оптовая)) КАК Ц",
-            "бухгалтерия": "ВЫБРАТЬ О.СуммаОстатокДт, О.Субконто1 ИЗ РегистрБухгалтерии.Хозрасчетный.Остатки(&Дата, Счет В ИЕРАРХИИ (&Счет), &Виды, ) КАК О", "временная таблица": "ВЫБРАТЬ К.Ссылка ПОМЕСТИТЬ ВТ ИЗ Справочник.Контрагенты КАК К ИНДЕКСИРОВАТЬ ПО Ссылка; ВЫБРАТЬ ВТ.Ссылка.ИНН ИЗ ВТ КАК ВТ",
-            "через точку": "ВЫБРАТЬ Д.Контрагент.ОсновнойДоговор.Сумма ИЗ Документ.ЗаказПокупателя КАК Д ГДЕ Д.Проведен", "журнал": "ВЫБРАТЬ Ж.Ссылка, Ж.Сумма ИЗ ЖурналДокументов.ЖурналПродаж КАК Ж", "общий реквизит": "ВЫБРАТЬ К.Филиал ИЗ Справочник.Контрагенты КАК К",
-            "предопределённый": "ВЫБРАТЬ ЗНАЧЕНИЕ(Справочник.Контрагенты.РозничныйПокупатель)", "английский": "SELECT K.Ref FROM Catalog.Контрагенты AS K WHERE K.DeletionMark", "константы": "ВЫБРАТЬ К.ОсновнойСклад ИЗ Константы КАК К", "критерий": "ВЫБРАТЬ П.Ссылка ИЗ КритерийОтбора.ПоКонтрагенту(&К) КАК П"}
-    bad = {"нет поля": ("ВЫБРАТЬ К.НетТакого ИЗ Справочник.Контрагенты КАК К", "НетТакого"), "нет таблицы": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Нет КАК К", "Справочник.Нет"), "обрыв": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Контрагенты КАК К ГДЕ", ""), "нет значения": ("ВЫБРАТЬ ЗНАЧЕНИЕ(Перечисление.ВидыЦен.Нет)", ""),
-           "не общий реквизит": ("ВЫБРАТЬ К.Филиал ИЗ Справочник.Склады КАК К", "Филиал"), "без группировки": ("ВЫБРАТЬ К.Ссылка, СУММА(К.ОсновнойДоговор.Сумма) ИЗ Справочник.Контрагенты КАК К", "")}
-    # the Russian keys are parts of check ids; these are the labels for titles
-    shown = {"поля и отбор": "fields and filter", "табличная часть": "tabular section", "остатки": "balances", "срез последних": "slice of the last", "бухгалтерия": "accounting", "временная таблица": "temporary table",
-             "через точку": "fields through a dot", "журнал": "journal", "общий реквизит": "common attribute", "предопределённый": "predefined item", "английский": "English keywords", "константы": "constants", "критерий": "filter criterion",
-             "нет поля": "no such field", "нет таблицы": "no such table", "обрыв": "unfinished text", "нет значения": "no such value", "не общий реквизит": "the common attribute is not used here", "без группировки": "no grouping"}
+    good = {"fields_filter": "ВЫБРАТЬ ПЕРВЫЕ 10 К.Ссылка КАК Ссылка, К.ИНН ИЗ Справочник.Контрагенты КАК К ГДЕ К.ИНН ПОДОБНО &Маска", "tabular_section": "ВЫБРАТЬ Т.Номенклатура, СУММА(Т.Количество) КАК Кол ИЗ Документ.ЗаказПокупателя.Товары КАК Т СГРУППИРОВАТЬ ПО Т.Номенклатура",
+            "balances": "ВЫБРАТЬ О.Склад, О.КоличествоОстаток ИЗ РегистрНакопления.ТоварыНаСкладах.Остатки(&Дата, Склад = &Склад) КАК О", "slice_last": "ВЫБРАТЬ Ц.Цена ИЗ РегистрСведений.ЦеныНоменклатуры.СрезПоследних(&Дата, ВидЦены = ЗНАЧЕНИЕ(Перечисление.ВидыЦен.Оптовая)) КАК Ц",
+            "accounting": "ВЫБРАТЬ О.СуммаОстатокДт, О.Субконто1 ИЗ РегистрБухгалтерии.Хозрасчетный.Остатки(&Дата, Счет В ИЕРАРХИИ (&Счет), &Виды, ) КАК О", "temp_table": "ВЫБРАТЬ К.Ссылка ПОМЕСТИТЬ ВТ ИЗ Справочник.Контрагенты КАК К ИНДЕКСИРОВАТЬ ПО Ссылка; ВЫБРАТЬ ВТ.Ссылка.ИНН ИЗ ВТ КАК ВТ",
+            "dot_fields": "ВЫБРАТЬ Д.Контрагент.ОсновнойДоговор.Сумма ИЗ Документ.ЗаказПокупателя КАК Д ГДЕ Д.Проведен", "journal": "ВЫБРАТЬ Ж.Ссылка, Ж.Сумма ИЗ ЖурналДокументов.ЖурналПродаж КАК Ж", "common_attribute": "ВЫБРАТЬ К.Филиал ИЗ Справочник.Контрагенты КАК К",
+            "predefined": "ВЫБРАТЬ ЗНАЧЕНИЕ(Справочник.Контрагенты.РозничныйПокупатель)", "english": "SELECT K.Ref FROM Catalog.Контрагенты AS K WHERE K.DeletionMark", "constants": "ВЫБРАТЬ К.ОсновнойСклад ИЗ Константы КАК К", "criterion": "ВЫБРАТЬ П.Ссылка ИЗ КритерийОтбора.ПоКонтрагенту(&К) КАК П"}
+    bad = {"no_field": ("ВЫБРАТЬ К.НетТакого ИЗ Справочник.Контрагенты КАК К", "НетТакого"), "no_table": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Нет КАК К", "Справочник.Нет"), "unfinished": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Контрагенты КАК К ГДЕ", ""), "no_value": ("ВЫБРАТЬ ЗНАЧЕНИЕ(Перечисление.ВидыЦен.Нет)", ""),
+           "common_attribute_unused": ("ВЫБРАТЬ К.Филиал ИЗ Справочник.Склады КАК К", "Филиал"), "no_grouping": ("ВЫБРАТЬ К.Ссылка, СУММА(К.ОсновнойДоговор.Сумма) ИЗ Справочник.Контрагенты КАК К", "")}
+    # the keys are parts of check ids; these are the labels for titles
+    shown = {"fields_filter": "fields and filter", "tabular_section": "tabular section", "balances": "balances", "slice_last": "slice of the last", "accounting": "accounting", "temp_table": "temporary table",
+             "dot_fields": "fields through a dot", "journal": "journal", "common_attribute": "common attribute", "predefined": "predefined item", "english": "English keywords", "constants": "constants", "criterion": "filter criterion",
+             "no_field": "no such field", "no_table": "no such table", "unfinished": "unfinished text", "no_value": "no such value", "common_attribute_unused": "the common attribute is not used here", "no_grouping": "no grouping"}
     for k, q in good.items():
         a = lab.call("validate_query", {**NO, "queryText": q}, keep=True)
         lab.add(f"query.good.{k}", f"A valid query is accepted: {shown[k]}", a.d.get("valid") is True and not a.d.get("issues"), tool="validate_query", param="queryText", cause="query-verdict", call=a, expected="valid: true without issues")

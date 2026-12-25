@@ -601,10 +601,10 @@ class Steps(unittest.TestCase):
                 (ws / "Demo" / rel).write_text(text, encoding="utf-8")
 
             def answer(tool, args):
-                return {"list_git_branches": said("| Branch |\n|---|\n| master |\n| ветка |"), "read_method_source": said("Возврат 2;"),
+                return {"list_git_branches": said("| Branch |\n|---|\n| master |\n| feature |"), "read_method_source": said("Возврат 2;"),
                         "compare_configurations": said("| Main | Change |\n|---|---|\n| Catalog.Склады | changed on main |\n| CommonModule.Цены | changed on other |")}.get(tool, said("OK"))
             lab = Lab(Fake(answer), [])
-            git = lambda r, *a: "ветка\n" if a[:2] == ("rev-parse", "--abbrev-ref") else "x"  # noqa: E731
+            git = lambda r, *a: "feature\n" if a[:2] == ("rev-parse", "--abbrev-ref") else "x"  # noqa: E731
             with mock.patch.object(edits, "git_run", git), mock.patch.object(edits.Project, "ready", side_effect=[True, False, False]):
                 edits.git(lab, mock.Mock(ws=ws, files=Path(d) / "files"))
         by = {c["id"]: c["status"] for c in lab.checks}

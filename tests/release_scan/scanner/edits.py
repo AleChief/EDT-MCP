@@ -76,12 +76,12 @@ def kinds(lab: Lab, p: Project) -> None:
         s0 = p.snap()
         a = p.do("create_metadata", {"fqn": f"{k}.Проба"})
         card = p.do("get_metadata_details", {"objectFqns": [f"{k}.Проба"]}) if not a.error else a
-        lab.add(f"kind.{k}.создание", f"{k}: created and readable", not a.error and "| ERROR |" not in card.text and changed(s0, p.snap()) != [], tool="create_metadata", param="fqn", area="edit", cause="create-failed", call=a, expected="the object is created, the file is on disk")
+        lab.add(f"kind.{k}.create", f"{k}: created and readable", not a.error and "| ERROR |" not in card.text and changed(s0, p.snap()) != [], tool="create_metadata", param="fqn", area="edit", cause="create-failed", call=a, expected="the object is created, the file is on disk")
         if a.error:
             continue
         d = p.do("delete_metadata", {"fqn": f"{k}.Проба", "confirm": True})
         rest = changed(s0, p.snap())
-        lab.add(f"kind.{k}.удаление", f"{k}: deleted without a trace", not d.error and not rest, tool="delete_metadata", param="confirm", area="edit", cause="delete-leftovers", call=d, expected="the project files are the same as before the creation", actual=f"differences are left: {rest[:6]}" if rest else "")
+        lab.add(f"kind.{k}.delete", f"{k}: deleted without a trace", not d.error and not rest, tool="delete_metadata", param="confirm", area="edit", cause="delete-leftovers", call=d, expected="the project files are the same as before the creation", actual=f"differences are left: {rest[:6]}" if rest else "")
 
 
 SKIP = {"name", "objectBelonging", "uuid", "id", "languageCode", "templateType", "compatibilityMode", "handler", "methodName"}
@@ -212,10 +212,10 @@ def rename(lab: Lab, p: Project) -> None:
         return sorted(str(x.relative_to(p.root / "src")).replace("\\", "/") for x in (p.root / "src").rglob("*") if x.is_file() and x.suffix in (".bsl", ".mdo", ".form", ".dcs", ".rights") and re.search(rf"(?<!\w){word}(?!\w)", x.read_text(encoding="utf-8", errors="replace")))
     v = p.do("rename_metadata_object", {"objectFqn": PRICES, "newName": "Прайс"})
     lab.add("rename.preview", "The preview changes nothing and names the places", not v.error and "Запуск" in v.text and "Прайс" not in p.text("CommonModules/Запуск/Module.bsl"), tool="rename_metadata_object", param="confirm", area="edit", cause="rename-wrong", call=v, expected="the module Запуск is among the places, the files are the same")
-    for fqn, new, gone, title, shown in ((PRICES, "Прайс", ["CommonModules/Цены/Module.bsl"], "общий модуль", "common module"), ("Catalog.Договоры", "Соглашения", ["CommonModules/Запуск/Module.bsl", "Catalogs/Контрагенты/Контрагенты.mdo"], "справочник", "catalog"), ("Catalog.Контрагенты.Attribute.ИНН", "НалоговыйНомер", ["Catalogs/Контрагенты/Контрагенты.mdo"], "реквизит", "attribute"),
-                                  (f"{ORDER}.TabularSection.Товары", "Позиции", ["Documents/ЗаказПокупателя/Forms/ФормаДокумента/Form.form"], "табличная часть", "tabular section")):
+    for fqn, new, gone, title, shown in ((PRICES, "Прайс", ["CommonModules/Цены/Module.bsl"], "common_module", "common module"), ("Catalog.Договоры", "Соглашения", ["CommonModules/Запуск/Module.bsl", "Catalogs/Контрагенты/Контрагенты.mdo"], "catalog", "catalog"), ("Catalog.Контрагенты.Attribute.ИНН", "НалоговыйНомер", ["Catalogs/Контрагенты/Контрагенты.mdo"], "attribute", "attribute"),
+                                  (f"{ORDER}.TabularSection.Товары", "Позиции", ["Documents/ЗаказПокупателя/Forms/ФормаДокумента/Form.form"], "tabular_section", "tabular section")):
         a = p.do("rename_metadata_object", {"objectFqn": fqn, "newName": new, "confirm": True})
-        left = [x for x in grep("Объект\\.Товары" if title == "табличная часть" else fqn.split(".")[-1]) if x in gone]
+        left = [x for x in grep("Объект\\.Товары" if title == "tabular_section" else fqn.split(".")[-1]) if x in gone]
         if fqn == PRICES:
             text = p.text("CommonModules/Запуск/Module.bsl")
             stale = [x.strip() for x in text.split("\n") if x.strip().lower().startswith("цены.")]
@@ -300,7 +300,7 @@ def structure(lab: Lab, p: Project, edt: Edt) -> None:
     a = p.do("apply_metadata_changes", {"operations": [{"action": "create", "fqn": "Catalog.Пакет"}, {"action": "create", "fqn": "Catalog.Пакет.Attribute.Вес"}, {"action": "modify", "fqn": "Catalog.Пакет", "properties": [{"name": "comment", "value": "из пакета"}]}], "confirm": True})
     lab.add("batch.ok", "A batch of three edits is applied", not a.error and "Вес" in p.text("Catalogs/Пакет/Пакет.mdo") and "из пакета" in p.text("Catalogs/Пакет/Пакет.mdo"), tool="apply_metadata_changes", param="operations", area="edit", cause="batch-wrong", call=a, expected="a catalog with an attribute and a comment")
     s1 = p.snap()
-    a = p.do("apply_metadata_changes", {"operations": [{"action": "create", "fqn": "Catalog.Пакет2"}, {"action": "create", "fqn": "НетВида.Пакет3"}], "confirm": True})
+    a = p.do("apply_metadata_changes", {"operations": [{"action": "create", "fqn": "Catalog.Пакет2"}, {"action": "create", "fqn": "NoSuchKind.Пакет3"}], "confirm": True})
     lab.add("batch.bad", "A batch with a wrong step is refused as a whole", a.error and changed(s1, p.snap()) == [], tool="apply_metadata_changes", param="operations", area="edit", sev="minor", cause="batch-late", call=a, expected="a refusal before the first write", actual="" if changed(s1, p.snap()) == [] else f"changed: {changed(s1, p.snap())[:5]}")
     _ = s0
     # data composition schema
@@ -457,7 +457,7 @@ def git(lab: Lab, edt: Edt) -> None:
 
     def run(*a: str) -> str:
         return git_run(r, *a)
-    run("init", "-q", "-b", "master"), run("add", "-A"), run("commit", "-qm", "1"), run("tag", "v1"), run("checkout", "-qb", "ветка")
+    run("init", "-q", "-b", "master"), run("add", "-A"), run("commit", "-qm", "1"), run("tag", "v1"), run("checkout", "-qb", "feature")
     k = r / "DemoGit/src/CommonModules/Цены/Module.bsl"
     k.write_bytes((k.read_text(encoding="utf-8").replace("Возврат 1;", "Возврат 2;")).encode("utf-8"))
     run("commit", "-qam", "2"), run("checkout", "-q", "master")
@@ -468,20 +468,20 @@ def git(lab: Lab, edt: Edt) -> None:
     a = lab.call("import_existing_project", {"path": "scan/repo/DemoGit", "waitSeconds": 45}, again=True)
     lab.add("git.import", "A project from a clone is imported in place", not a.error and p.ready(), tool="import_existing_project", param="path", area="edit", cause="project-wrong", call=a, expected="the project DemoGit is ready")
     b = p.do("list_git_branches", {})
-    lab.add("git.branches", "The branches are shown", {x["Branch"] for x in rows(b.text, "Branch")} >= {"master", "ветка"}, tool="list_git_branches", cause="git-wrong", call=b, expected="master and ветка")
-    a = p.do("switch_git_branch", {"branch": "ветка", "waitSeconds": 45})
+    lab.add("git.branches", "The branches are shown", {x["Branch"] for x in rows(b.text, "Branch")} >= {"master", "feature"}, tool="list_git_branches", cause="git-wrong", call=b, expected="master and feature")
+    a = p.do("switch_git_branch", {"branch": "feature", "waitSeconds": 45})
     up = p.ready()
     c = p.do("read_method_source", {"fqn": PRICES, "methodName": "Курс"})
-    lab.add("git.switch", "After switching the branch its code is read", up and "Возврат 2;" in c.text and run("rev-parse", "--abbrev-ref", "HEAD").strip() == "ветка", tool="switch_git_branch", param="branch", area="edit", cause="git-wrong", call=a, expected="Возврат 2 from the branch",
+    lab.add("git.switch", "After switching the branch its code is read", up and "Возврат 2;" in c.text and run("rev-parse", "--abbrev-ref", "HEAD").strip() == "feature", tool="switch_git_branch", param="branch", area="edit", cause="git-wrong", call=a, expected="Возврат 2 from the branch",
             actual=c.text[-300:] if up else "the project did not become ready after the switch")
     p.do("switch_git_branch", {"branch": "master", "waitSeconds": 45})
-    a = p.do("create_git_branch", {"branch": "новая", "startPoint": "v1"})
-    lab.add("git.create", "The branch is created from the given start point", run("rev-parse", "новая") == run("rev-parse", "v1"), tool="create_git_branch", param="startPoint", area="edit", cause="git-wrong", call=a, expected="новая points to v1")
+    a = p.do("create_git_branch", {"branch": "fresh", "startPoint": "v1"})
+    lab.add("git.create", "The branch is created from the given start point", run("rev-parse", "fresh") == run("rev-parse", "v1"), tool="create_git_branch", param="startPoint", area="edit", cause="git-wrong", call=a, expected="fresh points to v1")
     if lab.has("git"):
         a = p.do("git", {"command": "log --oneline"})
         lab.add("git.command", "The git command is executed", "3" in a.full() and not a.error, tool="git", param="command", cause="git-wrong", call=a, expected="the commit log")
     up = p.ready()
-    a = p.do("compare_configurations", {"otherRevision": "ветка", "ancestorRevision": "v1", "waitSeconds": 25})
+    a = p.do("compare_configurations", {"otherRevision": "feature", "ancestorRevision": "v1", "waitSeconds": 25})
     got = {(x["Main"], x["Change"]) for x in rows(a.t, "Change")}
     lab.add("compare.result", "The comparison found exactly two differences", up and {("Catalog.Склады", "changed on main"), ("CommonModule.Цены", "changed on other")} <= got and len(got) <= 4, tool="compare_configurations", param="otherRevision", cause="compare-wrong", call=a, expected="Склады changed on our side, Цены changed in the branch",
             actual="" if up else "the project did not become ready before the comparison")

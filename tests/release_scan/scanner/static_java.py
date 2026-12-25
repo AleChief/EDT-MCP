@@ -27,10 +27,9 @@ def run(root: Path, tools: dict[str, dict]) -> dict[str, Any]:
         name = m[1]
         line = lambda rx, t=t: (t[: g.start()].count("\n") + 1) if (g := re.search(rx, t)) else 0  # noqa: E731
         used = [files[c] for c in dict.fromkeys(re.findall(r"^import com\.ditrix\.edt\.mcp\.server\.[\w.]*?(\w+);", t, re.M)) if c in files and c not in COMMON]
-        same = [q for q in p.parent.glob("*.java") if False]
         chain = [{"name": p.stem, "file": rel(p), "line": line(rf"class {p.stem}\b"), "end": t.count("\n") + 1, "depth": 0}]
         own = [q for q in used if "/tools/" in q.as_posix()] + [q for q in used if "/tools/" not in q.as_posix()]
-        for q in (own + same)[:14]:
+        for q in own[:14]:
             g = re.search(rf"(?:class|interface|record|enum) {q.stem}\b", text[q])
             chain.append({"name": q.stem, "file": rel(q), "line": text[q][: g.start()].count("\n") + 1 if g else 1, "end": text[q].count("\n") + 1, "depth": 1})
         params = {}

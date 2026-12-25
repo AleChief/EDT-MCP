@@ -103,66 +103,65 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
 
 
 def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | None, name: str, quick: bool, started: float) -> dict:
-    if True:
-        st = lab.call("get_server_status").d
-        version, build = st.get("pluginVersion") or "", st.get("edtVersion") or ""
-        if not build.startswith("2"):  # old releases report the Eclipse version instead of the EDT one
-            build = next((p.name.split("_")[-1].removesuffix(".jar") for p in sorted((home / "plugins").glob("com._1c.g5.v8.dt.core_*"))), build)
-        channel = release.CHANNELS.get(build.split(".")[0], build)
-        print(f"  plugin {version}, EDT {channel} ({build}), tools: {len(lab.schema)}", flush=True)
+    st = lab.call("get_server_status").d
+    version, build = st.get("pluginVersion") or "", st.get("edtVersion") or ""
+    if not build.startswith("2"):  # old releases report the Eclipse version instead of the EDT one
+        build = next((p.name.split("_")[-1].removesuffix(".jar") for p in sorted((home / "plugins").glob("com._1c.g5.v8.dt.core_*"))), build)
+    channel = release.CHANNELS.get(build.split(".")[0], build)
+    print(f"  plugin {version}, EDT {channel} ({build}), tools: {len(lab.schema)}", flush=True)
 
-        def load(project: str, folder: str, **more: str) -> object:
-            a = lab.call("import_configuration_from_xml", {"projectName": project, "importPath": folder, "waitSeconds": 45, **({} if more else {"platformVersion": "8.5.1"}), **more}, again=True)
-            if not a.error and not edits.Project(lab, edt, project).ready():  # the import can answer while it is still running
-                a.error = True
-                a.text += f"\nThe project {project} did not become ready."
-            return a
+    def load(project: str, folder: str, **more: str) -> object:
+        a = lab.call("import_configuration_from_xml", {"projectName": project, "importPath": folder, "waitSeconds": 45, **({} if more else {"platformVersion": "8.5.1"}), **more}, again=True)
+        if not a.error and not edits.Project(lab, edt, project).ready():  # the import can answer while it is still running
+            a.error = True
+            a.text += f"\nThe project {project} did not become ready."
+        return a
+    a = load(DEMO, "scan/cf")
+    if a.error and "does not exist" in a.text:
+        lab.root = str(edt.files)
         a = load(DEMO, "scan/cf")
-        if a.error and "does not exist" in a.text:
-            lab.root = str(edt.files)
-            a = load(DEMO, "scan/cf")
-        lab.add("import.demo", "The reference configuration is loaded from XML", not a.error, tool="import_configuration_from_xml", param="importPath", area="edit", sev="crit", cause="answer-error", call=a, expected="project Demo is ready")
-        if a.error:
-            print("EDT did not load the reference configuration. It needs support for platform 8.5.1: if this EDT does not have it, install it as an EDT component. Tool answer: " + a.text[:700], flush=True)
-            if not edt.alive():  # one unanswered call is not yet a hang, so the crash is told here
-                lab.add("server.alive", "EDT responds after loading the reference configuration", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
-            checks.contract(lab)
-            return report.build(lab, {"tools": {}}, name or version, channel, time.monotonic() - started)
-        a = load(EXT, "scan/cfe", baseProjectName=DEMO)
-        lab.add("import.extension", "The extension is loaded from XML", not a.error, tool="import_configuration_from_xml", param="baseProjectName", area="edit", cause="answer-error", call=a, expected="project DemoExt is ready")
-        tags = edt.ws / DEMO / ".settings/metadata-tags.yaml"
-        tags.parent.mkdir(exist_ok=True)
-        tags.write_text(model.TAGS, encoding="utf-8")
-        if not edits.Project(lab, edt, DEMO).ready():  # the checks below would read a project still being rebuilt
-            lab.add("scanner.ready.tags", "The reference project is ready after the tag file is written", False, area="tool", sev="crit", cause="scanner-crash",
-                    table="Workspace", expected=f"project {DEMO} is ready", actual="it did not become ready")
-        time.sleep(3)  # background EDT checks are still adding markers
-
-        def step(title: str, *run: object) -> None:
-            run_step(lab, edt, title, *run)
-        w = edits.Project(lab, edt, edits.W)
-        try:
-            step("answers", *[lambda f=f: f(lab) for f in (checks.base, checks.params, checks.negative, checks.objects, checks.properties, checks.forms, checks.modules, checks.calls, checks.queries, checks.extension, checks.descriptions)], lambda: selftest.run(lab), lambda: http_checks.run(lab, edt.port), lambda: extras.run(lab))
-            if not quick:
-                step("code edits and renames", lambda: load(edits.W, "scan/cf"), lambda: edits.modules(lab, w), lambda: edits.debug(lab, w), lambda: edits.fresh(lab, w))
-                step("renames in a row", lambda: load("Race", "scan/cf"), lambda: edits.rename(lab, edits.Project(lab, edt, "Race")), lambda: edits.race(lab, edits.Project(lab, edt, "Race")))
-                step("objects and forms", lambda: edits.kinds(lab, w), lambda: edits.structure(lab, w, edt), lambda: edits.formwork(lab, w))
-                step("export, projects, extension, git", lambda: edits.projects(lab, edt, load), lambda: edits.adopt(lab, edt, EXT), lambda: edits.git(lab, edt))
-                step("properties", lambda: load("Props", "scan/cf"), lambda: edits.properties(lab, edits.Project(lab, edt, "Props")))
-        except Hung as e:
-            lab.add("server.hung", "EDT responds to calls", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="an answer to one of two calls in a row", actual=str(e))
-        except ConnectionError:
-            pass
+    lab.add("import.demo", "The reference configuration is loaded from XML", not a.error, tool="import_configuration_from_xml", param="importPath", area="edit", sev="crit", cause="answer-error", call=a, expected="project Demo is ready")
+    if a.error:
+        print("EDT did not load the reference configuration. It needs support for platform 8.5.1: if this EDT does not have it, install it as an EDT component. Tool answer: " + a.text[:700], flush=True)
+        if not edt.alive():  # one unanswered call is not yet a hang, so the crash is told here
+            lab.add("server.alive", "EDT responds after loading the reference configuration", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual="no response")
         checks.contract(lab)
-        checks.uncovered(lab)
-        bad = sorted(x for x in set(edt.errors()) if "Infobase connection" not in x)  # there is no 1C server, as intended
-        place = lambda b: re.search(r" ← \S*?([A-Z][\w$]*\.[\w$]+)\(", b)  # noqa: E731
-        for x in {re.split(r"[:\s]", b)[0].rsplit(".", 1)[-1] + ("." + place(b)[1] if place(b) else ""): b for b in bad}.items():  # type: ignore[index]
-            lab.add(f"log.{x[0]}", f"{x[0]} in the EDT log", False, area="source", sev="minor", cause="log-errors", table="Workspace", expected="no exceptions", actual=x[1])
-        if not bad:
-            lab.add("log.errors", "The plugin writes no exceptions to the EDT log", True, area="source", table="Workspace", expected="no exceptions")
-        static = static_java.run(source, lab.schema) if source else {"tools": {}}
-        return report.build(lab, static, name or version, channel, time.monotonic() - started)
+        return report.build(lab, {"tools": {}}, name or version, channel, time.monotonic() - started)
+    a = load(EXT, "scan/cfe", baseProjectName=DEMO)
+    lab.add("import.extension", "The extension is loaded from XML", not a.error, tool="import_configuration_from_xml", param="baseProjectName", area="edit", cause="answer-error", call=a, expected="project DemoExt is ready")
+    tags = edt.ws / DEMO / ".settings/metadata-tags.yaml"
+    tags.parent.mkdir(exist_ok=True)
+    tags.write_text(model.TAGS, encoding="utf-8")
+    if not edits.Project(lab, edt, DEMO).ready():  # the checks below would read a project still being rebuilt
+        lab.add("scanner.ready.tags", "The reference project is ready after the tag file is written", False, area="tool", sev="crit", cause="scanner-crash",
+                table="Workspace", expected=f"project {DEMO} is ready", actual="it did not become ready")
+    time.sleep(3)  # background EDT checks are still adding markers
+
+    def step(title: str, *run: object) -> None:
+        run_step(lab, edt, title, *run)
+    w = edits.Project(lab, edt, edits.W)
+    try:
+        step("answers", *[lambda f=f: f(lab) for f in (checks.base, checks.params, checks.negative, checks.objects, checks.properties, checks.forms, checks.modules, checks.calls, checks.queries, checks.extension, checks.descriptions)], lambda: selftest.run(lab), lambda: http_checks.run(lab, edt.port), lambda: extras.run(lab))
+        if not quick:
+            step("code edits and renames", lambda: load(edits.W, "scan/cf"), lambda: edits.modules(lab, w), lambda: edits.debug(lab, w), lambda: edits.fresh(lab, w))
+            step("renames in a row", lambda: load("Race", "scan/cf"), lambda: edits.rename(lab, edits.Project(lab, edt, "Race")), lambda: edits.race(lab, edits.Project(lab, edt, "Race")))
+            step("objects and forms", lambda: edits.kinds(lab, w), lambda: edits.structure(lab, w, edt), lambda: edits.formwork(lab, w))
+            step("export, projects, extension, git", lambda: edits.projects(lab, edt, load), lambda: edits.adopt(lab, edt, EXT), lambda: edits.git(lab, edt))
+            step("properties", lambda: load("Props", "scan/cf"), lambda: edits.properties(lab, edits.Project(lab, edt, "Props")))
+    except Hung as e:
+        lab.add("server.hung", "EDT responds to calls", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="an answer to one of two calls in a row", actual=str(e))
+    except ConnectionError:
+        pass
+    checks.contract(lab)
+    checks.uncovered(lab)
+    bad = sorted(x for x in set(edt.errors()) if "Infobase connection" not in x)  # there is no 1C server, as intended
+    place = lambda b: re.search(r" ← \S*?([A-Z][\w$]*\.[\w$]+)\(", b)  # noqa: E731
+    for x in {re.split(r"[:\s]", b)[0].rsplit(".", 1)[-1] + ("." + place(b)[1] if place(b) else ""): b for b in bad}.items():  # type: ignore[index]
+        lab.add(f"log.{x[0]}", f"{x[0]} in the EDT log", False, area="source", sev="minor", cause="log-errors", table="Workspace", expected="no exceptions", actual=x[1])
+    if not bad:
+        lab.add("log.errors", "The plugin writes no exceptions to the EDT log", True, area="source", table="Workspace", expected="no exceptions")
+    static = static_java.run(source, lab.schema) if source else {"tools": {}}
+    return report.build(lab, static, name or version, channel, time.monotonic() - started)
 
 
 def run_step(lab: Lab, edt: Edt, title: str, *run: object) -> None:

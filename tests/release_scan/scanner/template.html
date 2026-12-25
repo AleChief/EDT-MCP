@@ -216,7 +216,6 @@ function diffView(){
 
 // ── matrices ──
 // the keys are parts of check ids, the values are the visible column headings
-const HEAD={'список':'list','создание':'create','удаление':'delete','структура':'structure','поиск':'search'};
 const spot=h('div',{});
 const cell=cs=>{const list=cs.filter(Boolean);if(!list.length)return h('td',{cls:'c'});const w=worst(list);return h('td',{cls:'c'},h('button',{type:'button',title:list.map(c=>c.title).slice(0,3).join('\n'),'aria-label':ST[w][1]+': '+list[0].title,onclick:()=>{spot.replaceChildren(h('h2',{},list[0].lang||list[0].title),...listing(list,true));spot.scrollIntoView({block:'nearest'})}},glyph(w)))};
 const matrix=(heads,rows)=>h('div',{cls:'scroll'},h('table',{},h('thead',{},h('tr',{},heads.map(x=>h('th',{},x)))),h('tbody',{},rows)));
@@ -225,12 +224,12 @@ const starts=(...p)=>D.checks.filter(c=>p.some(x=>c.id.startsWith(x)));
 function kindView(){
   spot.replaceChildren();const cs=starts('kind.');const what=[...new Set(cs.map(c=>c.id.split('.')[2]))];const at=(en,...p)=>p.flatMap(x=>starts(`${x}.${en}.`));
   return[h('h2',{},'What the tools can do with each object kind'),h('p',{cls:'desc'},'The reference configuration has an object of every kind. Objects are created and deleted in a separate project, and the files are compared before and after. Properties reported as editable are written and read back. Click a mark to see the call and the answer.'),
-    matrix(['Kind',...what.map(w=>HEAD[w]||w),'details','module flags','references in Current','property writes'],D.kinds.map(([en,ru])=>h('tr',{},h('th',{scope:'row'},en),what.map(w=>cell(starts(`kind.${en}.${w}`))),cell(at(en,'basic','card')),cell(starts('flag.').filter(c=>c.id.split('.')[2]===en)),cell(at(en,'current','address')),cell([...at(en,'set','set.member'),byId['set.'+en]])))),spot]}
+    matrix(['Kind',...what,'details','module flags','references in Current','property writes'],D.kinds.map(([en,ru])=>h('tr',{},h('th',{scope:'row'},en),what.map(w=>cell(starts(`kind.${en}.${w}`))),cell(at(en,'basic','card')),cell(starts('flag.').filter(c=>c.id.split('.')[2]===en)),cell(at(en,'current','address')),cell([...at(en,'set','set.member'),byId['set.'+en]])))),spot]}
 const cols=(title,note,groups)=>[h('h2',{},title),h('p',{cls:'desc'},note),h('div',{cls:'cols'},groups.filter(g=>g[1].length).map(([t,l])=>h('div',{},h('h3',{},t),l.map(c=>line(c)))))];
 function codeView(){
   spot.replaceChildren();const mods=starts('module.'),paths=[...new Set(mods.map(c=>c.id.slice(7).replace(/\.[^.]+$/,'')))].sort((a,b)=>a.localeCompare(b)),what=[...new Set(mods.map(c=>c.id.split('.').pop()))];
   return[...cols('Code, queries and forms','Answers are checked against the text of the reference modules and forms.',[['Calls and references',starts('calls.','callees.','outgoing.','references.','structures.')],['Queries and DCS',starts('query.','dcs.')],['Forms and templates',starts('form.','template.')],['Extension',starts('ext.')]]),
-    h('h2',{},'Every reference module'),h('p',{cls:'desc'},'The list and structure are checked against an independent parse of the text; search is checked with a word unique to the module.'),matrix(['Module',...what.map(w=>HEAD[w]||w)],paths.map(p=>h('tr',{},h('th',{scope:'row'},p),what.map(w=>cell([byId[`module.${p}.${w}`]]))))),spot]}
+    h('h2',{},'Every reference module'),h('p',{cls:'desc'},'The list and structure are checked against an independent parse of the text; search is checked with a word unique to the module.'),matrix(['Module',...what],paths.map(p=>h('tr',{},h('th',{scope:'row'},p),what.map(w=>cell([byId[`module.${p}.${w}`]]))))),spot]}
 function editView(){
   spot.replaceChildren();
   return[...cols('Project edits','Every edit is checked twice: by the answer and by the files on disk. The checks made right after an edit and the back-to-back rename checks depend on machine speed and do not catch the problem every time.',[

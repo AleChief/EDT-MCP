@@ -17,10 +17,10 @@ def run(lab: Lab) -> None:
         lab.add("job.poll", "A long operation answers with an id, and the result is available by it", "done" in b.text and not b.error, tool="get_job_status", param="jobId", cause="job-wrong", call=b, expected="status: done and the result")
         c = lab.call("cancel_job", {"jobId": job[1], "confirm": True}, again=True)
         lab.add("job.cancel", "Cancelling a finished job is explained", re.search(r"done|finished|already|terminal|completed", c.full(), re.I) is not None, tool="cancel_job", param="jobId", sev="minor", cause="job-wrong", call=c, expected="the answer says that the job is already finished")
-    a = lab.call("get_job_status", {"jobId": "нет"}, again=True)
+    a = lab.call("get_job_status", {"jobId": "no-such-job"}, again=True)
     lab.add("job.unknown", "An unknown job is refused", a.error, tool="get_job_status", param="jobId", cause="unknown-name", call=a, expected="a refusal")
-    a = lab.call("enable_toolset", {"toolsets": ["нет_такого"]}, again=True)
-    lab.add("toolset.unknown", "An unknown toolset is refused", a.error or "нет_такого" in a.full(), tool="enable_toolset", param="toolsets", sev="minor", cause="bad-value", call=a, expected="a refusal or the name among the unknown ones")
+    a = lab.call("enable_toolset", {"toolsets": ["no_such_toolset"]}, again=True)
+    lab.add("toolset.unknown", "An unknown toolset is refused", a.error or "no_such_toolset" in a.full(), tool="enable_toolset", param="toolsets", sev="minor", cause="bad-value", call=a, expected="a refusal or the name among the unknown ones")
     lab.call("semantic_index", {"action": "start"}, again=True, follow=False)
     for _ in range(40):
         a = lab.call("semantic_search", {"query": "Пересчитать", "projects": [DEMO], "top": 3}, again=True)
