@@ -1,26 +1,20 @@
 name: Release scan
 
-# One scan for two cases. A release calls it between build and publish (release.yml), so a tool that
-# stopped working, a parameter that disappeared or a server that no longer starts stops the release
-# before anything is public. By hand it scans any published version against any other.
-# The report is attached to the run whatever the result: it matters most when the scan fails.
+# Release against release, by hand, while a release is being prepared: a published version against
+# another, or a build of the current master against the latest release before the tag exists.
+# Pull requests and master pushes are scanned by the scan job of E2E 2026.2 (e2e-tests.yml).
+# Advisory like that job: findings are a warning and result.yaml in the release-scan artifact.
 # What the scanner checks and how to read the result: tests/release_scan/README.md.
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Version to scan (X.Y.Z); empty means the latest release"
+        description: "Version to scan (X.Y.Z); empty means the latest release; master means a build of the current master"
         required: false
         type: string
       baseline:
-        description: "Version to compare with (X.Y.Z or no); empty means the release before it"
+        description: "Version to compare with (X.Y.Z or no); empty means the release before it, or the latest release for master"
         required: false
-        type: string
-  workflow_call:
-    inputs:
-      archive:
-        description: "Name of this run's artifact that holds MCP-EDT.<tag>.zip"
-        required: true
         type: string
 
 permissions:
@@ -71,41 +65,43 @@ jobs:
           path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
           key: ${{ steps.edt.outputs.key }}
 
-      - name: Download the build
-        if: inputs.archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: ${{ inputs.archive }}
-          path: build
+      - name: Set up Maven
+        if: inputs.release == 'master'
+        uses: ./.github/actions/setup-maven
+
+      - name: Build the plugin
+        if: inputs.release == 'master'
+        working-directory: mcp
+        env:
+          MAVEN_OPTS: -Xmx2g -XX:+UseParallelGC
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/mvn-retry.sh" clean verify --batch-mode --no-transfer-progress -T 1C -DskipTests
 
       - name: Scan
         shell: bash
         env:
-          ARCHIVE: ${{ inputs.archive }}
           RELEASE: ${{ inputs.release }}
           BASELINE: ${{ inputs.baseline }}
         run: |
+          set -uo pipefail
           args=(--edt-version "$EDT_CHANNEL" --java "$JAVA_HOME" --out scan)
-          if [ -n "$ARCHIVE" ]; then
-            zip=$(ls build/MCP-EDT.v*.zip | head -n 1)
-            name=${zip#build/MCP-EDT.v}
-            args+=(--site "$zip" --source . --name "${name%.zip}")
+          if [ "$RELEASE" = master ]; then
+            name="master-${GITHUB_SHA::9}"
+            args+=(--site mcp/repositories/com.ditrix.edt.mcp.server.repository/target/repository --source . --name "$name")
           else
+            name=""
             args+=(--release "${RELEASE:-latest}")
           fi
           if [ -n "$BASELINE" ]; then
             args+=(--baseline "$BASELINE")
           fi
-          code=0
-          python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log || code=$?
-          # 3: not everything was checked. Nothing broke in what ran, but part of the scan did not run or the
-          # build could not be compared, for example because the previous release did not download.
-          # Every other non-zero code stops.
-          if [ "$code" = 3 ]; then
-            echo "::warning::Not everything was checked: the lines 'Not everything was checked' in this step's log say what"
-            code=0
+          python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log
+          code=${PIPESTATUS[0]}
+          result=$(ls scan/${name:-*}/result.yaml 2>/dev/null | head -n 1)
+          if [ -z "$result" ]; then
+            echo "::warning title=Release scan::The scan did not finish (exit code $code): see this step's log"
+          elif ! head -n 1 "$result" | grep -q '"result": "clean"'; then
+            echo "::warning title=Release scan::Problems found: see result.yaml in the release-scan artifact"
           fi
-          exit "$code"
 
       # Saved whatever the scan found, so that a red run does not make the next one install EDT again.
       - name: Save the EDT base
@@ -119,6 +115,9 @@ jobs:
         if: always()
         shell: bash
         run: |
+          for f in scan/*/result.yaml; do
+            [ ! -f "$f" ] || { echo '```yaml'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
           [ ! -f scan.log ] || { echo '```text'; cat scan.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the report

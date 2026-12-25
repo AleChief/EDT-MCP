@@ -326,7 +326,7 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
         if args.baseline_site:
             prev = args.baseline_name
             ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
-            old_home, old_source = built(args.baseline_site, prev), args.baseline_source  # type: ignore[operator]
+            old_home, old_source = built(args.baseline_site, prev), args.baseline_source.resolve() if args.baseline_source else None  # type: ignore[operator]
         else:
             prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
             ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"

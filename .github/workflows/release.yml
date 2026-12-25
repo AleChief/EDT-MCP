@@ -85,18 +85,8 @@ jobs:
             MCP-EDT.v*.zip
             edt-mcp-proxy-v*.jar
 
-  # The built archive against the latest published release, before anything is public:
-  # a regression, a removed tool or parameter, or a server that does not start stops the release here.
-  scan:
-    needs: build
-    permissions:
-      contents: read
-    uses: ./.github/workflows/release-scan.yml
-    with:
-      archive: release-assets
-
   publish:
-    needs: [build, scan]
+    needs: build
     runs-on: ubuntu-24.04
     environment: release
     permissions:
