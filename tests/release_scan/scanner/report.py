@@ -20,8 +20,8 @@ SEV = {"crit": 0, "major": 1, "minor": 2}
 
 
 # The result of these checks depends on machine speed: they are left out of the version comparison but stay in the report.
-LUCK = ("fresh.", "timeout.", "speed.", "rename.race")
-# The server crashed, hung or did not start: such a failure stops the release even if it happened in one run of two.
+LUCK = ("fresh.", "speed.", "rename.race")
+# The server crashed, hung or did not start in time. Down in both runs is a failure; down in one run of two is unstable.
 SERVER = ("server.start", "server.alive", "server.hung")
 
 
@@ -171,7 +171,7 @@ def once(c: dict[str, Any], run: dict[str, Any]) -> bool:
 
 
 def confirm_schema(diff: dict[str, Any], other: dict[str, Any]) -> None:
-    """A schema change stops the release only if the second run shows it too: tools/list may answer before every tool is ready."""
+    """A schema change counts only if the second run shows it too: tools/list may answer before every tool is ready."""
     seen = {(s["id"], s["what"].split(":")[0]) for s in other["schema"] if s["bad"]}
     for s in diff["schema"]:
         if s["bad"] and (s["id"], s["what"].split(":")[0]) not in seen:
@@ -205,10 +205,46 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
 
 
 def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
-    """A repeat run does not clear a server crash: carry it over to rep from the other run."""
+    """Carry the server failures of the other run over to rep. If rep reached the end, the server went down in one run
+    of two: such a failure is unstable, reported apart and not counted as a confirmed one."""
+    confirmed = any(server_down(c) for c in rep["checks"])
+    seen = {"note": "Happened in one run of two."} if confirmed else {"status": "pass", "flaky": True, "unstable": True, "note": "Happened in one run of two."}
     mine = {c["id"] for c in rep["checks"] if c["status"] == "fail"}
-    bad = {c["id"]: {**c, "note": "Happened in one run of two."} for c in again["checks"] if server_down(c) and c["id"] not in mine}
+    bad = {c["id"]: {**c, **seen} for c in again["checks"] if server_down(c) and c["id"] not in mine}
     rep["checks"] = sorted([c for c in rep["checks"] if c["id"] not in bad] + list(bad.values()), key=lambda c: c["id"])
+
+
+def result(rep: dict[str, Any], base: dict[str, Any] | None, diff: dict[str, Any] | None) -> dict[str, Any]:
+    """Only what this build introduced compared with the baseline: no passed checks and no failures the baseline has."""
+    v, by = rep["verdict"], {c["id"]: c for c in rep["checks"]}
+    gone = {c["id"] for c in diff["vanished"]} if diff else set()
+    contract = [{"tool": s["tool"], "param": s.get("param", ""), "change": s["what"]} for s in diff["schema"] if s["bad"]] if diff else []
+    lost = [{"tool": f["tool"], "field": f["field"]} for f in diff["fields"]] if diff else []
+    broken = [{"id": i, "tool": by[i]["tool"], "expected": by[i].get("expected") or "", "actual": by[i].get("actual") or "", "problem": text}
+              for i, text in v["problems"].items() if i in by and by[i]["status"] == "fail"]
+    broken += [{"id": i, "tool": None, "expected": by[i].get("expected") or "", "actual": by[i].get("actual") or "", "problem": "the server went down in both runs"}
+               for i in v["down"] if i not in v["problems"]]
+    not_checked = list(v.get("gaps", [])) + [f"{i}: passed on {diff['old']} and did not run here" for i in v["problems"] if i in gone and by.get(i, {}).get("status") != "fail"] if diff else list(v.get("gaps", []))
+    unstable = [{"id": c["id"], "actual": c.get("actual") or "", "note": c.get("note") or ""} for c in rep["checks"] if c.get("unstable")]
+    clean = not (broken or lost or contract or not_checked or unstable)
+    return {"scan": {"base": base["version"] if base else None, "head": rep["version"], "result": "clean" if clean else "problems"},
+            "broken": broken, "lost_fields": lost, "contract_changes": contract, "not_checked": not_checked, "unstable": unstable}
+
+
+YAML_NOTES = {"broken": "passed on the baseline, fails here", "lost_fields": "a part of the answer is gone",
+              "contract_changes": "removed or retyped parameters, lost enum values; may be intended",
+              "not_checked": "steps that did not run, and why", "unstable": "the server went down or did not start in time in one run of two"}
+
+
+def yaml(data: dict[str, Any]) -> str:
+    """YAML written with json.dumps: every line after the key is a JSON value, and JSON is valid YAML."""
+    q = lambda x: json.dumps(x, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").replace("\u0085", "\\u0085")  # noqa: E731
+    lines = [f"scan: {q(data['scan'])}"]
+    for key, note in YAML_NOTES.items():
+        items = data[key]
+        lines.append(f"{key}: []  # {note}" if not items else f"{key}:  # {note}")
+        lines += [f"  - {q(x)}" for x in items]
+    return "\n".join(lines) + "\n"
 
 
 def delta(old: str, new: str) -> list[str]:

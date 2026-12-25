@@ -42,8 +42,8 @@ class Stops(unittest.TestCase):
         self.new = copy.deepcopy(self.old)
         self.new["version"] = "build"
 
-    def why(self, accept: tuple = ()) -> dict:
-        return scan.stops(self.new, self.old, report.compare(self.new, self.old), list(accept))[1]
+    def why(self) -> dict:
+        return scan.problems(self.new, self.old, report.compare(self.new, self.old))[1]
 
     def drop(self, cid: str) -> None:
         self.new["checks"] = [c for c in self.new["checks"] if c["id"] != cid]
@@ -65,11 +65,11 @@ class Stops(unittest.TestCase):
 
     def test_a_reference_configuration_that_did_not_load_stops_even_with_nothing_to_compare(self) -> None:
         self.new["checks"].append(check("import.demo", "fail"))
-        self.assertEqual(set(scan.stops(self.new, None, None, [])[1]), {"import.demo"})
+        self.assertEqual(set(scan.problems(self.new, None, None)[1]), {"import.demo"})
 
     def test_a_check_broken_on_the_answer_does_not_stop_with_nothing_to_compare(self) -> None:
         self.new["checks"].append(check("x", **CRASH))
-        self.assertEqual(scan.stops(self.new, None, None, [])[1], {})
+        self.assertEqual(scan.problems(self.new, None, None)[1], {})
         self.assertEqual(set(self.why()), {"x"}, "a new check broken on the answer stops when there is a baseline")
 
     def test_regressed(self) -> None:
@@ -83,10 +83,16 @@ class Stops(unittest.TestCase):
 
     def test_timing_checks_do_not_stop(self) -> None:
         for r in (self.old, self.new):
-            r["checks"].append(check("timeout.t"))
+            r["checks"].append(check("speed.t"))
         self.new["checks"][-1]["status"] = "fail"
         self.assertEqual(self.why(), {})
-        self.drop("timeout.t")
+        self.drop("speed.t")
+        self.assertEqual(self.why(), {})
+
+    def test_a_call_that_hangs_is_a_problem_unless_it_hung_before(self) -> None:
+        self.new["checks"].append(check("timeout.t", "fail", tool="t", area="tool"))
+        self.assertEqual(set(self.why()), {"timeout.t"})
+        self.old["checks"].append(check("timeout.t", "fail", tool="t", area="tool"))
         self.assertEqual(self.why(), {})
 
     def test_vanished(self) -> None:
@@ -137,19 +143,52 @@ class Stops(unittest.TestCase):
 
     def test_server_down_stops_without_naming_every_lost_check(self) -> None:
         self.new["checks"] = [check("server.hung", "fail")]
-        down, why = scan.stops(self.new, self.old, report.compare(self.new, self.old), [])
+        down, why = scan.problems(self.new, self.old, report.compare(self.new, self.old))
         self.assertEqual((down, why), (["server.hung"], {}))
         self.old["checks"] = [check("server.hung", "fail")]
-        down, why = scan.stops(self.new, self.old, report.compare(self.new, self.old), [])
+        down, why = scan.problems(self.new, self.old, report.compare(self.new, self.old))
         self.assertEqual(down, ["server.hung"], "a server that went down before is no excuse")
 
-    def test_accepted(self) -> None:
-        del self.new["schema"]["t"]["params"]["tz"]
-        self.drop("t.tz.type")
-        entry = {"id": "schema.t.tz", "baseline": "1.0.0", "reason": "not needed"}
-        self.assertEqual(self.why((entry,)), {})
-        self.assertEqual(self.new["verdict"]["accepted"], {"schema.t.tz": "not needed"})
-        self.assertEqual(set(self.why(({**entry, "baseline": "0.9.0"},))), {"schema.t.tz"}, "an entry for another version")
+
+
+class Result(unittest.TestCase):
+    """The YAML file holds only what the build introduced; every value is JSON, so any YAML reader takes it."""
+
+    @staticmethod
+    def parsed(text: str) -> dict:
+        out: dict = {}
+        key = ""
+        for line in text.splitlines():
+            if line.startswith("  - "):
+                out[key].append(json.loads(line[4:]))
+            else:
+                key, _, value = line.partition(": ")
+                value = "" if value.lstrip().startswith("#") else value.split("  # ")[0]
+                out[key] = json.loads(value) if value else []
+        return out
+
+    def test_clean(self) -> None:
+        old, new = rep("master", check("a")), rep("pr", check("a"))
+        scan.problems(new, old, report.compare(new, old))
+        got = self.parsed(report.yaml(report.result(new, old, report.compare(new, old))))
+        self.assertEqual(got, {"scan": {"base": "master", "head": "pr", "result": "clean"}, "broken": [], "lost_fields": [], "contract_changes": [], "not_checked": [], "unstable": []})
+
+    def test_problems_only_what_the_build_introduced(self) -> None:
+        old = rep("master", check("module.Цены.list"), check("b", "fail"), check("c"))
+        new = rep("pr", check("module.Цены.list", "fail", tool="t", expected="Цены", actual="line\u2028two"), check("b", "fail"))
+        del new["schema"]["t"]["params"]["tz"]
+        new["answers"]["t {}"]["fields"] = ["rows", "rows[].path"]
+        diff = report.compare(new, old)
+        scan.problems(new, old, diff)
+        text = report.yaml(report.result(new, old, diff))
+        self.assertIn('"module.Цены.list"', text, "1C names stay readable")
+        self.assertNotIn("\u2028", text, "a YAML line break inside a value is escaped")
+        got = self.parsed(text)
+        self.assertEqual(got["scan"]["result"], "problems")
+        self.assertEqual([(b["id"], b["actual"]) for b in got["broken"]], [("module.Цены.list", "line\u2028two")], "b failed on master too")
+        self.assertEqual(got["contract_changes"], [{"tool": "t", "param": "tz", "change": "parameter removed"}])
+        self.assertEqual(got["lost_fields"], [{"tool": "t", "field": "rows[].line"}])
+        self.assertEqual(got["not_checked"], ["c: passed on master and did not run here"])
 
 
 class TwoRuns(unittest.TestCase):
@@ -169,14 +208,30 @@ class TwoRuns(unittest.TestCase):
         old = rep("1.0.0", check("a"), check("b"))
         one, two = rep("1.1.0", check("scanner.answers.3", **CRASH)), rep("1.1.0", check("a"), check("b"))
         report.confirm(one, two)
-        self.assertEqual(scan.stops(one, old, report.compare(one, old), [])[1], {})
+        self.assertEqual(scan.problems(one, old, report.compare(one, old))[1], {})
 
-    def test_server_crash_stays(self) -> None:
+    def test_a_server_down_in_one_run_of_two_is_unstable_not_a_failure(self) -> None:
         old, full, cut = rep("1.0.0", check("a")), rep("1.1.0", check("a")), rep("1.1.0")
         cut["checks"][0]["status"] = "fail"
         report.crashed(full, cut)
-        down, why = scan.stops(full, old, report.compare(full, old), [])
-        self.assertEqual((down, why), (["server.alive"], {}))
+        down, why = scan.problems(full, old, report.compare(full, old))
+        self.assertEqual((down, why), ([], {}))
+        self.assertEqual([c["id"] for c in report.result(full, old, report.compare(full, old))["unstable"]], ["server.alive"])
+
+    def test_a_server_down_in_both_runs_is_a_failure(self) -> None:
+        old = rep("1.0.0", check("a"))
+        first, again = rep("1.1.0", check("server.start", "fail")), rep("1.1.0", check("server.start", "fail"))
+        rep_, diff, down, _ = scan.recheck(first, old, lambda: again)
+        self.assertEqual(down, ["server.start"])
+        out = report.result(rep_, old, diff)
+        self.assertEqual(([b["id"] for b in out["broken"]], out["unstable"]), (["server.start"], []))
+
+    def test_a_retry_that_clears_a_slow_start_leaves_it_unstable(self) -> None:
+        old = rep("1.0.0", check("a"))
+        first, again = rep("1.1.0", check("server.start", "fail")), rep("1.1.0", check("a"))
+        got, diff, down, why = scan.recheck(first, old, lambda: again)
+        self.assertEqual((down, why), ([], {}))
+        self.assertEqual([c["id"] for c in report.result(got, old, diff)["unstable"]], ["server.start"])
 
 
 class Retry(unittest.TestCase):
@@ -186,8 +241,8 @@ class Retry(unittest.TestCase):
         base = rep("1.0.0", check("import.demo"))
         first, again = rep("1.1.0", check("import.demo")), rep("1.1.0", check("import.demo"))
         del first["schema"]["t"]["params"]["tz"]
-        self.assertIn("schema.t.tz", scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1])
-        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}))
+        self.assertIn("schema.t.tz", scan.problems(copy.deepcopy(first), base, report.compare(first, base))[1])
+        self.assertEqual(scan.recheck(first, base, lambda: again)[2:], ([], {}))
 
     def test_a_schema_change_the_retry_does_not_show_does_not_stop(self) -> None:
         base = rep("1.0.0", check("import.demo"))
@@ -203,25 +258,25 @@ class Retry(unittest.TestCase):
                     first["schema"]["t"]["params"]["q"]["enum"] = ["a"]
                 else:
                     first["schema"]["t"]["required"] = ["q", "tz"]
-                self.assertTrue(scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1], "the change alone stops")
-                self.assertEqual(scan.recheck(first, base, [], lambda: copy.deepcopy(again))[2:], ([], {}))
+                self.assertTrue(scan.problems(copy.deepcopy(first), base, report.compare(first, base))[1], "the change alone stops")
+                self.assertEqual(scan.recheck(first, base, lambda: copy.deepcopy(again))[2:], ([], {}))
 
     def test_a_self_check_failed_only_by_the_new_version_is_a_gap_not_a_regression(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("selftest.params", cause="scanner"))
         first = rep("1.1.0", check("import.demo"), check("selftest.params", "fail", cause="scanner"))
-        got, _, down, stops = scan.recheck(copy.deepcopy(first), base, [], lambda: copy.deepcopy(first))
+        got, _, down, stops = scan.recheck(copy.deepcopy(first), base, lambda: copy.deepcopy(first))
         self.assertEqual((down, stops), ([], {}))
         self.assertTrue(scan.gaps_of(got, base)[0].startswith("The scanner's self-check failed"))
         again = rep("1.1.0", check("import.demo"), check("selftest.params", cause="scanner"))
-        got = scan.recheck(first, base, [], lambda: again)[0]
+        got = scan.recheck(first, base, lambda: again)[0]
         self.assertEqual(scan.gaps_of(got, base), [], "an incomplete run is run again, and the retry passed the self-check")
 
     def test_a_check_that_passed_and_then_was_skipped_twice_stops(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("a"))
         first = rep("1.1.0", check("import.demo"), check("a", "skip"))
-        self.assertIn("a", scan.recheck(copy.deepcopy(first), base, [], lambda: copy.deepcopy(first))[3])
+        self.assertIn("a", scan.recheck(copy.deepcopy(first), base, lambda: copy.deepcopy(first))[3])
         again = rep("1.1.0", check("import.demo"), check("a"))
-        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}), "skipped once and passed once: flaky")
+        self.assertEqual(scan.recheck(first, base, lambda: again)[2:], ([], {}), "skipped once and passed once: flaky")
 
     def test_a_field_that_moved_to_another_answer_of_the_tool_is_not_lost(self) -> None:
         old, new = rep("1.0.0"), rep("1.1.0")
@@ -330,13 +385,13 @@ class Confirm(unittest.TestCase):
         base = rep("1.0.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
         first = rep("1.1.0", check("import.demo"), check("a", "fail"), check("scanner.answers.3", **CRASH))
         again = rep("1.1.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
-        self.assertEqual(scan.recheck(first, base, [], lambda: again)[2:], ([], {}))
+        self.assertEqual(scan.recheck(first, base, lambda: again)[2:], ([], {}))
 
     def test_a_retry_that_did_not_reach_the_end_proves_nothing(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("a"))
         first = rep("1.1.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
         again = rep("1.1.0", check("import.demo", "fail"))
-        got, _, down, stops = scan.recheck(first, base, [], lambda: again)
+        got, _, down, stops = scan.recheck(first, base, lambda: again)
         self.assertEqual(down, [])
         self.assertIn("scanner.answers.3", stops)
 
@@ -681,14 +736,44 @@ class Previous(unittest.TestCase):
             saved = rep("1.0.0", *checks)
             saved["scanner"] = scanner or saved["scanner"]
             (Path(d) / "1.0.0" / "report.json").write_text(json.dumps(saved), encoding="utf-8")
-            args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
+            args = argparse.Namespace(baseline="1.0.0", release=None, site=None, baseline_site=None, out=Path(d), fresh=False, keep=False, quick=False)
 
             def prepared(version: str) -> object:
                 raise OSError("scanned again")
             try:
-                return scan.previous(args, "1.1.0", None, prepared)["version"]
+                return scan.previous(args, "1.1.0", None, prepared, None)["version"]
             except scan.Unavailable as e:
                 return str(e)
+
+    def against(self, saved: dict | None, site: bool) -> tuple[str, list[str]]:
+        """--baseline report.json, with or without a baseline build to fall back on: (baseline version, what was scanned)."""
+        seen: list[str] = []
+        real, save = scan.scan, scan.save
+        scan.scan = lambda home, java, source, name, *a: (seen.append(name), rep(name, check("a")))[1]  # type: ignore[assignment]
+        scan.save = lambda *a, **k: []  # type: ignore[assignment]
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "report.json"
+                if saved is not None:
+                    path.write_text(json.dumps(saved), encoding="utf-8")
+                args = argparse.Namespace(baseline=str(path), release=None, site=Path(d), baseline_site=Path(d) if site else None, baseline_name="master",
+                                          baseline_source=None, out=Path(d), fresh=False, keep=False, quick=False)
+                try:
+                    got = scan.previous(args, "pr", None, None, lambda site, name: Path(d))["version"]
+                except scan.Unavailable as e:
+                    got = str(e)
+        finally:
+            scan.scan, scan.save = real, save  # type: ignore[assignment]
+        return got, seen
+
+    def test_a_baseline_report_of_this_scanner_is_used_as_is(self) -> None:
+        self.assertEqual(self.against(rep("master-report", check("a")), True), ("master-report", []))
+
+    def test_without_a_usable_baseline_report_the_baseline_build_is_scanned(self) -> None:
+        self.assertEqual(self.against(None, True), ("master", ["master"]))
+        other = {**rep("master-report", check("a")), "scanner": "0000000000000000"}
+        self.assertEqual(self.against(other, True), ("master", ["master"]), "saved by another version of the scanner")
+        self.assertIn("is missing", self.against(None, False)[0], "nothing to fall back on")
 
     def test_a_complete_report_is_taken_from_the_folder(self) -> None:
         self.assertEqual(self.ask(check("a")), "1.0.0")
@@ -713,8 +798,8 @@ class Previous(unittest.TestCase):
         scan.save = lambda *a, **k: []  # type: ignore[assignment]
         try:
             with tempfile.TemporaryDirectory() as d:
-                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
-                got = scan.previous(args, "1.1.0", None, lambda v: (Path(d), None))
+                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, baseline_site=None, out=Path(d), fresh=False, keep=False, quick=False)
+                got = scan.previous(args, "1.1.0", None, lambda v: (Path(d), None), None)
         finally:
             scan.scan, scan.save = real, save  # type: ignore[assignment]
         return [str(len(seen)), "complete" if not scan.cut_short(got) else "cut short", str(len(got["checks"]))]
@@ -743,8 +828,8 @@ class Previous(unittest.TestCase):
             scan.scan = lambda *a, **k: (seen.append("scan"), rep("1.0.0", check("a")))[1]  # type: ignore[assignment]
             scan.save = lambda *a, **k: []  # type: ignore[assignment]
             try:
-                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
-                scan.previous(args, "1.1.0", None, lambda v: (Path(d), None))
+                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, baseline_site=None, out=Path(d), fresh=False, keep=False, quick=False)
+                scan.previous(args, "1.1.0", None, lambda v: (Path(d), None), None)
             finally:
                 scan.scan, scan.save = real, save  # type: ignore[assignment]
         self.assertEqual(seen, ["scan"])

@@ -4,6 +4,7 @@
   python scan.py --edt "C:\\1C\\1CE\\components\\1c-edt-2027.1.0-x86_64"     check the plugin already installed in this EDT
   python scan.py --edt DIR --release 2.33.0 --baseline 2.32.1           install two releases into copies of EDT and compare
   python scan.py --edt DIR --site ./repository --name main              your own plugin build (p2 folder or zip)
+  python scan.py --edt DIR --site ./pr --baseline-site ./master         one build against another: what the first one changes
 """
 
 from __future__ import annotations
@@ -37,15 +38,6 @@ SCAN_LIMIT = 40 * 60  # seconds of calls for one scan; a normal one takes a few 
 
 def known() -> list[dict]:
     return json.loads((HERE / "known_issues.json").read_text(encoding="utf-8"))
-
-
-def accepted() -> list[dict]:
-    """Intended changes. An entry applies while we compare with its baseline version; after that it can be deleted."""
-    out = json.loads((HERE / "accepted_changes.json").read_text(encoding="utf-8"))
-    for n, e in enumerate(out, 1):
-        if not all(isinstance(e.get(k), str) and e[k].strip() for k in ("id", "baseline", "reason")):
-            raise SystemExit(f"accepted_changes.json, entry {n}: id, baseline and reason are required")
-    return out
 
 
 class Unavailable(Exception):
@@ -210,6 +202,9 @@ def main() -> int:
     ap.add_argument("--source", type=Path, help="plugin sources for the Code column; downloaded automatically for releases")
     ap.add_argument("--name", default="", help="report name; the plugin version by default")
     ap.add_argument("--baseline", metavar="X.Y.Z|report.json|no", help="what to compare with: a release, an existing report or no; the previous release by default if --release or --site is given")
+    ap.add_argument("--baseline-site", type=Path, help="a plugin build to compare with (p2 folder or zip); with --baseline report.json, scanned only if that report is missing or was saved by another version of the scanner")
+    ap.add_argument("--baseline-source", type=Path, help="sources of the --baseline-site build for the Code column")
+    ap.add_argument("--baseline-name", default="baseline", help="report name of the --baseline-site build")
     ap.add_argument("--quick", action="store_true", help="answers only, no writes to the project")
     ap.add_argument("--out", type=Path, default=HERE / "results", help="folder for reports")
     ap.add_argument("--cache", type=Path, default=HERE / "cache", help="folder for downloads and copies of EDT")
@@ -224,22 +219,25 @@ def main() -> int:
         args.release = args.release or ("" if args.site else "latest")
 
     args.edt_version = release.channel_of(home, args.edt_version)
-    accept = accepted()
 
     def prepared(version: str) -> tuple[Path, Path]:
         plugin = release.site(version, args.cache)
         return release.with_plugin(home, args.edt_version, plugin, version, java, args.cache), release.source(version, args.cache)
 
-    version = ""
-    if args.site:
-        site = args.site.resolve()
+    def built(site: Path, version: str) -> Path:
+        site = site.resolve()
         if site.is_file():
-            box = args.cache / f"site-{site.stem}"
+            box = args.cache / f"site-{site.stem}-{version}"
+            shutil.rmtree(box, ignore_errors=True)
             zipfile.ZipFile(site).extractall(box)
             site = box
-        version = args.name or "local-build"
         shutil.rmtree(args.cache / f"{version}-on-{args.edt_version}", ignore_errors=True)  # a rebuilt plugin under the same name
-        target, source = release.with_plugin(home, args.edt_version, site, version, java, args.cache), args.source
+        return release.with_plugin(home, args.edt_version, site, version, java, args.cache)
+
+    version = ""
+    if args.site:
+        version = args.name or "local-build"
+        target, source = built(args.site, version), args.source
     elif args.release:
         version = release.published() if args.release == "latest" else args.release.lstrip("v")
         target, source = prepared(version)
@@ -250,25 +248,28 @@ def main() -> int:
     rep = run()  # before the previous version: a crashed build is visible without a comparison
     base, gaps = None, []
     try:
-        base = previous(args, version, java, prepared)
+        base = previous(args, version, java, prepared, built)
     except Unavailable as e:
         gaps.append(f"Nothing to compare with. {e}")
-    rep, diff, down, broken = recheck(rep, base, accept, run)
+    rep, diff, down, broken = recheck(rep, base, run)
     gaps += gaps_of(rep, base)
     rep["verdict"]["gaps"] = gaps  # shown on the map too
     folder = args.out / (re.sub(r"[^\w.-]", "_", rep["version"]) + ("-quick" if args.quick else ""))
     new = save(rep, diff, folder)
+    result = report.result(rep, base, diff)
+    (folder / "result.yaml").write_text(report.yaml(result), encoding="utf-8")
     print()
     print(report.summary(rep, diff))
     print(f"\nReport: {folder / 'report.html'}")
+    print(f"Result: {folder / 'result.yaml'} ({result['scan']['result']})")
     if new:
         print(f"Issue drafts for new causes ({len(new)}): {folder / 'new_issues'}")
     for text in gaps:
         print(f"Not everything was checked: {text}")
-    for i, text in rep["verdict"]["stops"].items():
-        print(f"Stops the release: {i}: {text}")
-    for i, text in rep["verdict"]["accepted"].items():
-        print(f"Accepted as intended: {i}: {text}")
+    for i, text in rep["verdict"]["problems"].items():
+        print(f"Problem: {i}: {text}")
+    for c in result["unstable"]:
+        print(f"Happened in one run of two: {c['id']}: {c['actual']}")
     return 2 if down else 1 if broken else 3 if gaps else 0
 
 
@@ -281,14 +282,14 @@ def gaps_of(rep: dict, base: dict | None) -> list[str]:
     return gaps
 
 
-def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tuple[dict, dict | None, list[str], dict[str, str]]:
-    """A run that would stop the release is repeated once, to rule out chance: (report, diff, down, stops)."""
+def recheck(rep: dict, base: dict | None, run: object) -> tuple[dict, dict | None, list[str], dict[str, str]]:
+    """A run with problems is repeated once, to rule out chance: (report, diff, down, problems)."""
     diff = report.compare(rep, base) if base else None
-    down, broken = stops(rep, base, diff, accept)
+    down, broken = problems(rep, base, diff)
     if down or broken or cut_short(rep):  # an incomplete run is confirmed too: a step may break by chance
-        print(f"Problems that stop the release: {len(down) + len(broken)}; the run is {'incomplete' if cut_short(rep) else 'complete'}. Running again to rule out chance.", flush=True)
+        print(f"Problems: {len(down) + len(broken)}; the run is {'incomplete' if cut_short(rep) else 'complete'}. Running again to rule out chance.", flush=True)
         again = run()  # type: ignore[operator]
-        down_again = stops(again, base, None, accept)[0]
+        down_again = problems(again, base, None)[0]
         if down and not down_again:
             rep, again = again, rep  # show the run that reached the end
         if down or down_again:
@@ -298,38 +299,53 @@ def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tu
         diff = report.compare(rep, base) if base else None
         if diff and not (down or down_again):
             report.confirm_schema(diff, report.compare(again, base))  # type: ignore[arg-type]
-        down, broken = stops(rep, base, diff, accept)
+        down, broken = problems(rep, base, diff)
     return rep, diff, down, broken
 
 
-def previous(args: argparse.Namespace, version: str, java: Path | None, prepared: object) -> dict | None:
+def previous(args: argparse.Namespace, version: str, java: Path | None, prepared: object, built: object) -> dict | None:
     """The report of the version to compare with; None if no comparison was requested."""
     if args.baseline == "no" or not (args.baseline or args.release or args.site):
         return None
     if args.baseline and args.baseline.endswith(".json"):
-        given = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-        if given.get("scanner") != report.scanner_id():
-            print(f"Warning: {args.baseline} was saved by another version of the scanner: checks it did not run count as new.", flush=True)
-        return given
+        path = Path(args.baseline)
+        try:
+            given = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        except ValueError:
+            given = None
+        if given and given.get("scanner") == report.scanner_id():
+            return given
+        why = "is missing or unreadable" if given is None else "was saved by another version of the scanner"
+        if not args.baseline_site:
+            if given is None:
+                raise Unavailable(f"{args.baseline} {why}")
+            print(f"Warning: {args.baseline} {why}: checks it did not run count as new.", flush=True)
+            return given
+        print(f"{args.baseline} {why}: scanning the baseline build.", flush=True)
     try:
-        prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
-        ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
-        if ready.is_file() and not args.fresh:
-            try:
-                cached = json.loads(ready.read_text(encoding="utf-8"))
-            except ValueError:  # written only in part: scanned again
-                cached = None
-            if cached and cached.get("scanner") != report.scanner_id():
-                print(f"The saved report of {prev} was made by another version of the scanner: scanning it again.", flush=True)
-            elif cached and not cut_short(cached):
-                return cached  # a report cut short is scanned again
-        old_home, old_source = prepared(prev)  # type: ignore[operator]
+        if args.baseline_site:
+            prev = args.baseline_name
+            ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
+            old_home, old_source = built(args.baseline_site, prev), args.baseline_source  # type: ignore[operator]
+        else:
+            prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
+            ready = args.out / (prev + ("-quick" if args.quick else "")) / "report.json"
+            if ready.is_file() and not args.fresh:
+                try:
+                    cached = json.loads(ready.read_text(encoding="utf-8"))
+                except ValueError:  # written only in part: scanned again
+                    cached = None
+                if cached and cached.get("scanner") != report.scanner_id():
+                    print(f"The saved report of {prev} was made by another version of the scanner: scanning it again.", flush=True)
+                elif cached and not cut_short(cached):
+                    return cached  # a report cut short is scanned again
+            old_home, old_source = prepared(prev)  # type: ignore[operator]
     except (SystemExit, OSError, urllib.error.URLError, ValueError, http.client.HTTPException) as e:
         raise Unavailable(str(e.code if isinstance(e, SystemExit) else e)) from e
     base = scan(old_home, java, old_source, prev, args.keep, args.quick)
     if cut_short(base) and base["seconds"] < SCAN_LIMIT / 4:
-        # a single failure of the previous version would leave nothing to compare with, and code 3 lets the
-        # release through; a version that used up a quarter of the time limit is not scanned a second time
+        # a single failure of the previous version would leave nothing to compare with; a version that used up a
+        # quarter of the time limit is not scanned a second time
         print(f"The scan of {prev} was cut short: scanning it again", flush=True)
         try:
             again = scan(old_home, java, old_source, prev, args.keep, args.quick)
@@ -351,8 +367,8 @@ def fuller(first: dict, second: dict) -> dict:
 cut_short = report.cut_short
 
 
-def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:
-    """Why the release must not be published: (server down, {id: what is wrong}). The result stays in rep["verdict"].
+def problems(rep: dict, base: dict | None, diff: dict | None) -> tuple[list[str], dict[str, str]]:
+    """What this build broke: (server down, {id: what is wrong}). The result stays in rep["verdict"].
 
     Source code checks and checks that depend on machine speed do not count."""
     was = {c["id"]: c["status"] for c in base["checks"]} if base else {}
@@ -378,10 +394,7 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
     why: dict[str, str] = {}
     for i, text in found:
         why[i] = f"{why[i]}; {text}" if i in why else text
-    old = diff["old"] if diff else None
-    fine = {e["id"]: e["reason"] for e in accept if e["baseline"] == old and e["id"] in why}
-    why = {i: text for i, text in why.items() if i not in fine}
-    rep["verdict"] = {"down": down, "stops": why, "accepted": fine}
+    rep["verdict"] = {"down": down, "problems": why}
     return down, why
 
 
