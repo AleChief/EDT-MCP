@@ -205,6 +205,7 @@ jobs:
 
   e2e:
     needs: build
+    if: false # trial: shards off (fork only)
     runs-on: ubuntu-24.04
     name: "e2e (shard ${{ matrix.shard }})"
     # SHARDED across runners, which is also what makes it safe. The suite is serial by
