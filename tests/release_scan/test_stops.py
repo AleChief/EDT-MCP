@@ -176,6 +176,21 @@ class TwoRuns(unittest.TestCase):
 
 
 class Confirm(unittest.TestCase):
+    def test_a_failure_only_check_missing_from_a_complete_retry_did_not_fail(self) -> None:
+        first = rep("1.0.0", check("a"), check("contract.crash.t", "fail", tool="t", area="contract"))
+        report.confirm(first, rep("1.0.0", check("a")))
+        crash = next(c for c in first["checks"] if c["id"] == "contract.crash.t")
+        self.assertEqual((crash["status"], crash.get("flaky")), ("pass", True))
+
+    def test_a_retry_that_did_not_reach_the_end_proves_nothing(self) -> None:
+        base = rep("1.0.0", check("import.demo"), check("a"))
+        first = rep("1.1.0", check("import.demo"), check("a"), check("scanner.answers.3", **CRASH))
+        again = rep("1.1.0", check("import.demo", "fail"))
+        got, _, down, stops = scan.recheck(first, base, [], lambda: again)
+        self.assertEqual(down, [])
+        self.assertIn("scanner.answers.3", stops)
+
+
     def test_answers_of_checks_taken_from_the_second_run_are_kept(self) -> None:
         first = rep("1.0.0", check("scanner.step.0", **CRASH))
         second = rep("1.0.0", check("b"))
@@ -201,17 +216,30 @@ class Shape(unittest.TestCase):
 class Server(http.server.BaseHTTPRequestHandler):
     """POST answers with headers and then only keep-alive lines, or cut off midway; GET /health as the class says."""
     health = True
-    cut = False
+    cut = ""  # "length": a body shorter than Content-Length; "prefix": a JSON prefix and EOF; "sse": keep-alive lines and EOF
 
     def do_POST(self) -> None:
-        if type(self).cut:
+        mode = type(self).cut
+        if mode:
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", "1000")
+            self.send_header("Content-Type", "text/event-stream" if mode == "sse" else "application/json")
+            if mode == "length":
+                self.send_header("Content-Length", "1000")
             self.end_headers()
-            self.wfile.write(b'{"jsonrpc": "2.0", ')
+            self.wfile.write(b"\n\n" if mode == "sse" else b'{"jsonrpc": "2.0", ')
             self.wfile.flush()
             self.close_connection = True
+            return
+        if type(self).health is None:  # an error status with a body that never ends
+            self.send_response(503)
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b"x\n")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -256,11 +284,20 @@ class Calls(unittest.TestCase):
             self.client.rpc("tools/call")
 
     def test_an_answer_cut_off_midway_is_an_unanswered_call(self) -> None:
-        self.http.RequestHandlerClass.cut = True
+        for mode in ("length", "prefix", "sse"):
+            with self.subTest(mode):
+                self.client.unanswered = 0
+                self.http.RequestHandlerClass.cut, self.http.RequestHandlerClass.health = mode, True
+                self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+                self.http.RequestHandlerClass.health = False
+                with self.assertRaises(Hung):
+                    self.client.rpc("tools/call")
+
+    def test_an_error_body_that_never_ends_is_held_to_the_deadline(self) -> None:
+        self.http.RequestHandlerClass.health = None
+        start = time.monotonic()
         self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
-        self.http.RequestHandlerClass.health = False
-        with self.assertRaises(Hung):
-            self.client.rpc("tools/call")
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_a_scan_past_its_time_limit_stops(self) -> None:
         self.client.deadline = time.monotonic() - 1

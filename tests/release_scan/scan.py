@@ -113,8 +113,9 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
 
         def load(project: str, folder: str, **more: str) -> object:
             a = lab.call("import_configuration_from_xml", {"projectName": project, "importPath": folder, "waitSeconds": 45, **({} if more else {"platformVersion": "8.5.1"}), **more}, again=True)
-            if not a.error:
-                edits.Project(lab, edt, project).ready()
+            if not a.error and not edits.Project(lab, edt, project).ready():  # the import can answer while it is still running
+                a.error = True
+                a.text += f"\nThe project {project} did not become ready."
             return a
         a = load(DEMO, "scan/cf")
         if a.error and "does not exist" in a.text:
@@ -239,20 +240,7 @@ def main() -> int:
         base = previous(args, version, java, prepared)
     except Unavailable as e:
         gaps.append(f"Nothing to compare with. {e}")
-    diff = report.compare(rep, base) if base else None
-    down, broken = stops(rep, base, diff, accept)
-    if down or broken:
-        print(f"Problems that stop the release: {len(down) + len(broken)}. Running again to rule out chance.", flush=True)
-        again = run()
-        down_again = stops(again, base, None, accept)[0]
-        if down and not down_again:
-            rep, again = again, rep  # show the run that reached the end
-        if down or down_again:
-            report.crashed(rep, again)  # an interrupted run cannot recheck the rest
-        else:
-            report.confirm(rep, again)
-        diff = report.compare(rep, base) if base else None
-        down, broken = stops(rep, base, diff, accept)
+    rep, diff, down, broken = recheck(rep, base, accept, run)
     folder = args.out / (re.sub(r"[^\w.-]", "_", rep["version"]) + ("-quick" if args.quick else ""))
     new = save(rep, diff, folder)
     print()
@@ -270,6 +258,26 @@ def main() -> int:
     for i, text in rep["verdict"]["accepted"].items():
         print(f"Accepted as intended: {i}: {text}")
     return 2 if down else 1 if broken else 3 if gaps else 0
+
+
+def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tuple[dict, dict | None, list[str], dict[str, str]]:
+    """A run that would stop the release is repeated once, to rule out chance: (report, diff, down, stops)."""
+    diff = report.compare(rep, base) if base else None
+    down, broken = stops(rep, base, diff, accept)
+    if down or broken:
+        print(f"Problems that stop the release: {len(down) + len(broken)}. Running again to rule out chance.", flush=True)
+        again = run()  # type: ignore[operator]
+        down_again = stops(again, base, None, accept)[0]
+        if down and not down_again:
+            rep, again = again, rep  # show the run that reached the end
+        if down or down_again:
+            report.crashed(rep, again)  # an interrupted run cannot recheck the rest
+        elif not cut_short(again):
+            report.confirm(rep, again)
+        # a retry that did not reach the end proves nothing: the failures of the first run stand
+        diff = report.compare(rep, base) if base else None
+        down, broken = stops(rep, base, diff, accept)
+    return rep, diff, down, broken
 
 
 def previous(args: argparse.Namespace, version: str, java: Path | None, prepared: object) -> dict | None:
@@ -313,9 +321,7 @@ def fuller(first: dict, second: dict) -> dict:
     return second if len(second["checks"]) >= len(first["checks"]) else first
 
 
-def cut_short(rep: dict) -> bool:
-    """The scan did not reach the end: the server went down, a step broke or the reference configuration did not load."""
-    return any(report.server_down(c) or (c["cause"] == "scanner-crash" or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
+cut_short = report.cut_short
 
 
 def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:

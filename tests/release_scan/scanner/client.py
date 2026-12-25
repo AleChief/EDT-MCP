@@ -56,6 +56,25 @@ class Answer:
         return self.text + ("\n" + extra if extra and extra != self.text else "")
 
 
+def read(r: Any, end: float, limit: float) -> str:
+    """The whole body by a deadline: the socket timeout restarts on every byte, so keep-alive lines could hold a hung call forever."""
+    body = b""
+    while True:
+        chunk = r.read1(65536)
+        if not chunk:
+            want = r.headers.get("Content-Length") or ""
+            if want.isdigit() and len(body) < int(want):  # read1 hands over what came, without a word
+                raise http.client.IncompleteRead(body, int(want) - len(body))
+            return body.decode("utf-8", "replace")
+        body += chunk
+        if time.monotonic() > end:
+            raise TimeoutError(f"the answer did not end in {limit:.0f} s")
+
+
+class Cut(OSError):
+    """The connection ended before a complete reply."""
+
+
 class Hung(ConnectionError):
     """Two calls in a row without an answer: going on would only hit the job time limit."""
 
@@ -78,20 +97,10 @@ class Client:
         end = time.monotonic() + limit
         try:
             with OPENER.open(req, timeout=limit) as r:
-                # the socket timeout restarts on every byte, so keep-alive lines could hold a hung call forever
-                body = b""
-                while True:
-                    chunk = r.read1(65536)
-                    if not chunk:
-                        want = r.headers.get("Content-Length") or ""
-                        if want.isdigit() and len(body) < int(want):  # read1 hands over what came, without a word
-                            raise http.client.IncompleteRead(body, int(want) - len(body))
-                        return r.status, dict(r.headers), body.decode("utf-8", "replace")
-                    body += chunk
-                    if time.monotonic() > end:
-                        raise TimeoutError(f"the answer did not end in {limit:.0f} s")
+                return r.status, dict(r.headers), read(r, end, limit)
         except urllib.error.HTTPError as e:
-            return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
+            with e:
+                return e.code, dict(e.headers), read(e, end, limit)
 
     def rpc(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
         with self.lock:
@@ -102,6 +111,7 @@ class Client:
             raise Hung(f"{method}: the scan ran past its time limit")
         try:
             status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
+            reply = self.reply(status, text)
         except (OSError, http.client.HTTPException) as e:  # a hung call or an answer cut off midway is a check result
             self.unanswered += 1
             text = f"No answer in {time.monotonic() - start:.0f} s: {e}"
@@ -114,11 +124,18 @@ class Client:
         sid = next((v for k, v in head.items() if k.lower() == "mcp-session-id"), "")
         if sid:
             self.session = sid
+        return reply
+
+    @staticmethod
+    def reply(status: int, text: str) -> dict[str, Any]:
+        """The JSON-RPC reply in a body. A 200 body without a complete one is a connection that ended early."""
         text = text.strip()
         if text.startswith("{"):
             try:
                 return json.loads(text)
             except ValueError:
+                if status == 200:
+                    raise Cut(f"the answer ended before the reply was complete: {text[-200:]}") from None
                 return {"error": {"code": status, "message": f"HTTP {status}, not JSON: {text[:300]}"}}
         for line in reversed(text.splitlines()):
             if line.startswith("data:"):
@@ -128,6 +145,8 @@ class Client:
                     continue
                 if isinstance(d, dict) and ("result" in d or "error" in d):
                     return d
+        if status == 200:
+            raise Cut("the answer ended without a reply")
         return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
 
     def answers_anew(self) -> bool:

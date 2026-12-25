@@ -128,12 +128,18 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     return out
 
 
+def cut_short(rep: dict[str, Any]) -> bool:
+    """The scan did not reach the end: the server went down, a step broke or the reference configuration did not load."""
+    return any(server_down(c) or (c["cause"] == "scanner-crash" or c["id"] == "import.demo") and c["status"] == "fail" for c in rep["checks"])
+
+
 def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
     """Only what failed both times counts as a failure. The rest is marked as flaky."""
     mine, other = {c["id"] for c in rep["checks"]}, {c["id"]: c for c in again["checks"]}
+    complete = not cut_short(again)  # then a missing check is one written only on failure: it did not fail
     for c in rep["checks"]:
         twin = other.get(c["id"])
-        if c["status"] == "fail" and (twin["status"] == "pass" if twin else c["cause"] == "scanner-crash"):
+        if c["status"] == "fail" and (twin["status"] == "pass" if twin else complete or c["cause"] == "scanner-crash"):
             c.update(status="pass", flaky=True, note="Passed in one run of two.")
     # If a step broke once, its checks did not run in the first run: take them from the second.
     rep["checks"] = sorted(rep["checks"] + [c for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"], key=lambda c: c["id"])
