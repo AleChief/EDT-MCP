@@ -16,12 +16,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v2.33.0 -R DitriXNew/EDT-MCP -p 'MCP-EDT.v2.33.0.zip'
-          mv MCP-EDT.v2.33.0.zip MCP-EDT.v2.33.1-trial.zip
+          # The latest release, named as a newer build: compared with itself, nothing may regress.
+          v=$(gh release view -R DitriXNew/EDT-MCP --json tagName -q .tagName)
+          gh release download "$v" -R DitriXNew/EDT-MCP -p "MCP-EDT.$v.zip"
+          mv "MCP-EDT.$v.zip" MCP-EDT.v9.9.9-trial.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-assets
-          path: MCP-EDT.v2.33.1-trial.zip
+          path: MCP-EDT.v9.9.9-trial.zip
   call:
     needs: prep
     uses: ./.github/workflows/release-scan.yml
