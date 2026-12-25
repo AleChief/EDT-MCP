@@ -76,7 +76,8 @@ def enum(s: dict[str, Any]) -> list[Any]:
 def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     a, b = {c["id"]: c for c in old["checks"]}, {c["id"]: c for c in new["checks"]}
     failed = lambda c: c and c["status"] == "fail"  # noqa: E731
-    a, b = ({i: c for i, c in x.items() if not i.startswith(LUCK)} for x in (a, b))
+    # the scanner's self-check says whether the scanner can be trusted, not what the build does: it is a gap, never a change
+    a, b = ({i: c for i, c in x.items() if not i.startswith(LUCK) and c["cause"] != "scanner"} for x in (a, b))
     out: dict[str, Any] = {"old": old["version"], "new": new["version"], "old_edt": old["edt"], "new_edt": new["edt"],
                            "regressed": [i for i, c in b.items() if failed(c) and i in a and a[i]["status"] == "pass"],
                            "appeared": [i for i, c in b.items() if failed(c) and i not in a],

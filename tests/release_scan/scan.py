@@ -273,7 +273,8 @@ def main() -> int:
 
 def gaps_of(rep: dict, base: dict | None) -> list[str]:
     """What was not checked: a broken step or self-check, a reference configuration that did not load, a previous version cut short."""
-    gaps = [f"{c['title']}. {c['actual']}" for c in rep["checks"] if (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail"]
+    gaps = [("The scanner's self-check failed: " if c["cause"] == "scanner" else "") + f"{c['title']}. {c['actual']}"
+            for c in rep["checks"] if (c["cause"] in ("scanner-crash", "scanner") or c["id"] == "import.demo") and c["status"] == "fail"]
     if base and cut_short(base):
         gaps.append(f"The previous version {base['version']} did not run to the end or failed the scanner's self-check, so the comparison is incomplete")
     return gaps
@@ -283,8 +284,8 @@ def recheck(rep: dict, base: dict | None, accept: list[dict], run: object) -> tu
     """A run that would stop the release is repeated once, to rule out chance: (report, diff, down, stops)."""
     diff = report.compare(rep, base) if base else None
     down, broken = stops(rep, base, diff, accept)
-    if down or broken:
-        print(f"Problems that stop the release: {len(down) + len(broken)}. Running again to rule out chance.", flush=True)
+    if down or broken or cut_short(rep):  # an incomplete run is confirmed too: a step may break by chance
+        print(f"Problems that stop the release: {len(down) + len(broken)}; the run is {'incomplete' if cut_short(rep) else 'complete'}. Running again to rule out chance.", flush=True)
         again = run()  # type: ignore[operator]
         down_again = stops(again, base, None, accept)[0]
         if down and not down_again:

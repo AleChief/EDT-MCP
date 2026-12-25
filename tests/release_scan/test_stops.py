@@ -204,6 +204,16 @@ class Retry(unittest.TestCase):
                 self.assertTrue(scan.stops(copy.deepcopy(first), base, report.compare(first, base), [])[1], "the change alone stops")
                 self.assertEqual(scan.recheck(first, base, [], lambda: copy.deepcopy(again))[2:], ([], {}))
 
+    def test_a_self_check_failed_only_by_the_new_version_is_a_gap_not_a_regression(self) -> None:
+        base = rep("1.0.0", check("import.demo"), check("selftest.params", cause="scanner"))
+        first = rep("1.1.0", check("import.demo"), check("selftest.params", "fail", cause="scanner"))
+        got, _, down, stops = scan.recheck(copy.deepcopy(first), base, [], lambda: copy.deepcopy(first))
+        self.assertEqual((down, stops), ([], {}))
+        self.assertTrue(scan.gaps_of(got, base)[0].startswith("The scanner's self-check failed"))
+        again = rep("1.1.0", check("import.demo"), check("selftest.params", cause="scanner"))
+        got = scan.recheck(first, base, [], lambda: again)[0]
+        self.assertEqual(scan.gaps_of(got, base), [], "an incomplete run is run again, and the retry passed the self-check")
+
     def test_a_check_that_passed_and_then_was_skipped_twice_stops(self) -> None:
         base = rep("1.0.0", check("import.demo"), check("a"))
         first = rep("1.1.0", check("import.demo"), check("a", "skip"))
@@ -227,17 +237,22 @@ class Git(unittest.TestCase):
             hostile.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false-gpg-that-does-not-exist\n", encoding="utf-8")
             repo = Path(d) / "r"
             repo.mkdir()
-            saved = os.environ.get("GIT_CONFIG_GLOBAL")
-            os.environ["GIT_CONFIG_GLOBAL"] = str(hostile)
+            (Path(d) / "xdg" / "git").mkdir(parents=True)
+            (Path(d) / "xdg" / "git" / "ignore").write_text("*.bsl\n", encoding="utf-8")  # a personal ignore file
+            (repo / "Module.bsl").write_text("x", encoding="utf-8")
+            saved = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME")}
+            os.environ.update(GIT_CONFIG_GLOBAL=str(hostile), XDG_CONFIG_HOME=str(Path(d) / "xdg"))
             try:
                 edits.git_run(repo, "init", "-q", "-b", "master")
-                edits.git_run(repo, "commit", "-q", "--allow-empty", "-m", "1")
-                self.assertEqual(edits.git_run(repo, "rev-list", "--count", "HEAD").strip(), "1")
+                edits.git_run(repo, "add", "-A")
+                edits.git_run(repo, "commit", "-q", "-m", "1")
+                self.assertEqual(edits.git_run(repo, "ls-files").split(), ["Module.bsl"])
             finally:
-                if saved is None:
-                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
-                else:
-                    os.environ["GIT_CONFIG_GLOBAL"] = saved
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
 
 class Step(unittest.TestCase):

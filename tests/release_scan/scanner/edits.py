@@ -421,13 +421,15 @@ def adopt(lab: Lab, edt: Edt, ext: str) -> None:
 
 def git_env() -> dict[str, str]:
     """git without the user's settings: a global or system option (signing, hooks, colours) must not change the scan."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     return env
 
 
 def git_run(r: Path, *a: str) -> str:
-    return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a],
+    # an empty excludesFile and attributesFile: otherwise git reads the user's $XDG_CONFIG_HOME/git/ignore and attributes
+    return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false",
+                           "-c", "core.excludesFile=", "-c", "core.attributesFile=", *a],
                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=120, env=git_env()).stdout
 
 

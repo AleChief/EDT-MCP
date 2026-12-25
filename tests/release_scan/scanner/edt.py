@@ -54,7 +54,7 @@ class Edt:
         cmd = [str(exe), *(["-vm", str(java / "bin" / ("java.exe" if WIN else "java"))] if java else []), "-data", str(ws), "-nosplash", "-consoleLog", "--launcher.suppressErrors"]
         if exe.name.startswith("eclipse"):
             cmd += ["-vmargs", *VMARGS, f"-Dosgi.requiredJavaVersion={25 if java else 21}"]
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("EDT_MCP_", "GIT_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("EDT_MCP_", "GIT_")) and k != "XDG_CONFIG_HOME"}
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")  # git tools answer the same on any machine
         # its own home folder: the user's 1C infobase list and settings are not touched
         box = ws.parent / (ws.name + "-home")
