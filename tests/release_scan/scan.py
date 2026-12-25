@@ -283,7 +283,7 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
     Source code checks and checks that depend on machine speed do not count."""
     was = {c["id"]: c["status"] for c in base["checks"]} if base else {}
     by = {c["id"]: c for c in rep["checks"]}
-    down = [c["id"] for c in rep["checks"] if report.server_down(c) and was.get(c["id"]) != "fail"]
+    down = [c["id"] for c in rep["checks"] if report.server_down(c)]  # whatever the previous version did
     found = [(c["id"], f"the check broke on the answer, {c['actual'][:300]}") for c in rep["checks"]
              if c["cause"] == "scanner-crash" and c["status"] == "fail" and c["id"] not in was]
     if diff:

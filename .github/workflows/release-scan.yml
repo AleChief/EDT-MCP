@@ -86,7 +86,9 @@ jobs:
         run: |
           args=(--edt-version "$EDT_CHANNEL" --java "$JAVA_HOME" --out scan)
           if [ -n "$ARCHIVE" ]; then
-            args+=(--site "build/MCP-EDT.$GITHUB_REF_NAME.zip" --source . --name "${GITHUB_REF_NAME#v}")
+            zip=$(ls build/MCP-EDT.v*.zip | head -n 1)
+            name=${zip#build/MCP-EDT.v}
+            args+=(--site "$zip" --source . --name "${name%.zip}")
           else
             args+=(--release "${RELEASE:-latest}")
           fi

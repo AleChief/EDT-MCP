@@ -106,6 +106,9 @@ class Stops(unittest.TestCase):
         self.new["checks"] = [check("server.hung", "fail")]
         down, why = scan.stops(self.new, self.old, report.compare(self.new, self.old), [])
         self.assertEqual((down, why), (["server.hung"], {}))
+        self.old["checks"] = [check("server.hung", "fail")]
+        down, why = scan.stops(self.new, self.old, report.compare(self.new, self.old), [])
+        self.assertEqual(down, ["server.hung"], "a server that went down before is no excuse")
 
     def test_accepted(self) -> None:
         del self.new["schema"]["t"]["params"]["tz"]
