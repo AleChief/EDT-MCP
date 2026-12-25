@@ -46,6 +46,22 @@ class SupplyChainTests(unittest.TestCase):
         self.assertLess(deploy.index("gh attestation verify"), deploy.index("unzip -q"))
         self.assertLess(deploy.index("unzip -q"), deploy.index("actions/deploy-pages@"))
 
+    def test_release_is_published_only_after_the_release_scan(self):
+        workflows = ROOT / ".github/workflows"
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        scan = (workflows / "release-scan.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_call:", scan)
+        self.assertIn("  workflow_dispatch:", scan)
+        job = release.split("\n  scan:", 1)[1].split("\n  publish:", 1)[0]
+        self.assertIn("needs: build", job)
+        self.assertIn("uses: ./.github/workflows/release-scan.yml", job)
+        self.assertIn("archive: release-assets", job)
+        self.assertNotIn("write", job)
+        publish = release.split("\n  publish:", 1)[1].split("\n  deploy:", 1)[0]
+        self.assertIn("needs: [build, scan]", publish)
+        # The report is a run artifact and never a release asset: publish downloads its assets by name.
+        self.assertIn("name: release-assets", publish)
+
     def test_bundled_libraries_match_exact_inventory_and_digests(self):
         lib = ROOT / "mcp/bundles/com.ditrix.edt.mcp.server/lib"
         actual = [f"{hashlib.sha256(jar.read_bytes()).hexdigest()}  {jar.name}"
