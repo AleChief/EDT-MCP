@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import argparse
 import copy
+import http.server
+import json
+import tempfile
+import threading
+import time
 import unittest
+from pathlib import Path
 
 import scan
 from scanner import report
-from scanner.client import Answer
+from scanner.client import Answer, Client, Hung
 from scanner.lab import fields, shape
 
 
@@ -157,6 +164,81 @@ class Shape(unittest.TestCase):
     def test_markdown(self) -> None:
         text = "---\ntool: t\nstatus: success\n---\n# Catalog.Products\n\n## Attributes\n\n| Name | Type |\n|---|---|\n| Code | String |\n\n```\n## not a heading\n```\n"
         self.assertEqual(shape(self.answer(text)), ["column 'Name'", "column 'Type'", "header status", "header tool", "section '*'", "section 'Attributes'"])
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    """POST answers with headers and then only keep-alive lines; GET /health as the class says."""
+    health = True
+
+    def do_POST(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for _ in range(200):
+                self.wfile.write(b"\n")
+                self.wfile.flush()
+                time.sleep(0.05)
+        except OSError:
+            pass
+
+    def do_GET(self) -> None:
+        self.send_response(200 if type(self).health else 503)
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+class Calls(unittest.TestCase):
+    def setUp(self) -> None:
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("H", (Server,), {}))
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.client = Client(self.http.server_address[1], timeout=0.5)
+
+    def tearDown(self) -> None:
+        self.http.shutdown()
+        self.http.server_close()
+
+    def test_keep_alive_lines_do_not_hold_a_call(self) -> None:
+        start = time.monotonic()
+        r = self.client.rpc("tools/call")
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(r["error"]["code"], "silent")
+
+    def test_two_unanswered_calls_stop_only_when_a_new_connection_fails_too(self) -> None:
+        self.client.rpc("tools/call")
+        self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent", "the server answers a new connection")
+        self.http.RequestHandlerClass.health = False
+        with self.assertRaises(Hung):
+            self.client.rpc("tools/call")
+
+    def test_a_scan_past_its_time_limit_stops(self) -> None:
+        self.client.deadline = time.monotonic() - 1
+        with self.assertRaises(Hung):
+            self.client.rpc("tools/list")
+
+
+class Previous(unittest.TestCase):
+    def ask(self, *checks: dict) -> object:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "1.0.0").mkdir()
+            (Path(d) / "1.0.0" / "report.json").write_text(json.dumps(rep("1.0.0", *checks)), encoding="utf-8")
+            args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False)
+
+            def prepared(version: str) -> object:
+                raise OSError("scanned again")
+            try:
+                return scan.previous(args, "1.1.0", None, prepared)["version"]
+            except scan.Unavailable as e:
+                return str(e)
+
+    def test_a_complete_report_is_taken_from_the_folder(self) -> None:
+        self.assertEqual(self.ask(check("a")), "1.0.0")
+
+    def test_a_report_cut_short_is_scanned_again(self) -> None:
+        self.assertEqual(self.ask(check("server.hung", "fail")), "scanned again")
+        self.assertEqual(self.ask(check("scanner.answers.1", **CRASH)), "scanned again")
 
 
 if __name__ == "__main__":

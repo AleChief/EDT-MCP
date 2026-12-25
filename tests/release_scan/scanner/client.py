@@ -64,6 +64,7 @@ class Client:
         self.url, self.timeout = f"http://127.0.0.1:{port}{path}", timeout
         self.session, self.n = "", 0
         self.unanswered = 0  # calls in a row without an answer
+        self.deadline = float("inf")  # time.monotonic() after which the scan is stopped as hung
         self.lock = threading.Lock()
         self.tools: dict[str, dict] = {}
 
@@ -72,9 +73,19 @@ class Client:
         if self.session:
             head["Mcp-Session-Id"] = self.session
         req = urllib.request.Request(self.url, json.dumps(message).encode("utf-8"), head)
+        limit = timeout or self.timeout
+        end = time.monotonic() + limit
         try:
-            with OPENER.open(req, timeout=timeout or self.timeout) as r:
-                return r.status, dict(r.headers), r.read().decode("utf-8", "replace")
+            with OPENER.open(req, timeout=limit) as r:
+                # the socket timeout restarts on every byte, so keep-alive lines could hold a hung call forever
+                body = b""
+                while True:
+                    chunk = r.read1(65536)
+                    if not chunk:
+                        return r.status, dict(r.headers), body.decode("utf-8", "replace")
+                    body += chunk
+                    if time.monotonic() > end:
+                        raise TimeoutError(f"the answer did not end in {limit:.0f} s")
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
 
@@ -83,12 +94,16 @@ class Client:
             self.n += 1
             n = self.n
         start = time.monotonic()
+        if start > self.deadline:
+            raise Hung(f"{method}: the scan ran past its time limit")
         try:
             status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
         except OSError as e:  # a hung call is a check result, not a reason to stop the scanner
             self.unanswered += 1
             text = f"No answer in {time.monotonic() - start:.0f} s: {e}"
-            if self.unanswered >= 2:  # but a second one in a row is
+            # but a second one in a row is, unless a new connection is answered: one pause of the machine
+            # can delay two calls at once
+            if self.unanswered >= 2 and not self.answers_anew():
                 raise Hung(f"{method} {json.dumps(params or {}, ensure_ascii=False)[:300]}: {text}") from e
             return {"error": {"code": "silent", "message": text}}
         self.unanswered = 0
@@ -104,6 +119,16 @@ class Client:
                 if isinstance(d, dict) and ("result" in d or "error" in d):
                     return d
         return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}
+
+    def answers_anew(self) -> bool:
+        try:
+            with OPENER.open(self.url.rsplit("/", 1)[0] + "/health", timeout=10) as r:
+                return r.status == 200
+        except urllib.error.HTTPError as e:
+            e.close()
+            return False
+        except (urllib.error.URLError, OSError):
+            return False
 
     def open(self) -> dict[str, Any]:
         self.session = ""

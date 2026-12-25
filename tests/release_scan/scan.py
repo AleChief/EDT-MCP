@@ -31,6 +31,7 @@ from scanner.effects import DEMO, EXT
 from scanner.lab import Lab
 
 HERE = Path(__file__).resolve().parent
+SCAN_LIMIT = 40 * 60  # seconds of calls for one scan; a normal one takes a few minutes
 
 
 def known() -> list[dict]:
@@ -70,7 +71,16 @@ def scan(home: Path, java: Path | None, source: Path | None, name: str, keep: bo
     try:
         print(f"Starting EDT from {home}", flush=True)
         try:
-            edt.wait()
+            try:
+                edt.wait()
+            except NoServer:
+                if not edt.port_taken():
+                    raise
+                print("The port was taken between choosing it and starting EDT: starting again on another one", flush=True)
+                shutil.rmtree(box / "ws", ignore_errors=True)
+                edt = Edt(home, box / "ws", java)
+                edt.wait()
+            edt.client.deadline = time.monotonic() + SCAN_LIMIT
         except (NoServer, Hung) as e:
             lab = Lab(edt.client, known())
             lab.add("server.start", "EDT starts the MCP server", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="the server responds on /health", actual=str(e))
@@ -246,7 +256,7 @@ def main() -> int:
     print(f"\nReport: {folder / 'report.html'}")
     if new:
         print(f"Issue drafts for new causes ({len(new)}): {folder / 'new_issues'}")
-    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] == "scanner-crash" and c["status"] == "fail"]
+    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] in ("scanner-crash", "scanner") and c["status"] == "fail"]
     if base and any(report.server_down(c) for c in base["checks"]):
         gaps.append(f"The previous version {base['version']} did not reach the end, nothing to compare with")
     for text in gaps:
@@ -268,7 +278,9 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
         prev = (args.baseline or release.published(None if args.site else version)).lstrip("v")
         ready = args.out / prev / "report.json"
         if ready.is_file() and not args.fresh:
-            return json.loads(ready.read_text(encoding="utf-8"))
+            cached = json.loads(ready.read_text(encoding="utf-8"))
+            if not any(report.server_down(c) or c["cause"] == "scanner-crash" and c["status"] == "fail" for c in cached["checks"]):
+                return cached  # a report cut short is scanned again
         old_home, old_source = prepared(prev)  # type: ignore[operator]
     except (SystemExit, OSError, urllib.error.URLError, ValueError) as e:
         raise Unavailable(str(e.code if isinstance(e, SystemExit) else e)) from e

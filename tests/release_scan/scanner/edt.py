@@ -86,6 +86,12 @@ class Edt:
         self.stop()
         raise NoServer("EDT did not start the MCP server. Check that the EDT MCP Server plugin is installed. End of the log:\n" + "\n".join(tail))
 
+    def port_taken(self) -> bool:
+        """The server could not listen on the chosen port: another process took it after free_port()."""
+        logs = (self.log, self.ws / ".metadata/.log")
+        text = "".join(p.read_text(encoding="utf-8", errors="replace") for p in logs if p.is_file())
+        return "BindException" in text or "Address already in use" in text
+
     def alive(self) -> bool:
         try:
             with OPENER.open(f"http://127.0.0.1:{self.port}/health", timeout=10) as r:
