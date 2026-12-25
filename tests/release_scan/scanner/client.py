@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -82,6 +83,9 @@ class Client:
                 while True:
                     chunk = r.read1(65536)
                     if not chunk:
+                        want = r.headers.get("Content-Length") or ""
+                        if want.isdigit() and len(body) < int(want):  # read1 hands over what came, without a word
+                            raise http.client.IncompleteRead(body, int(want) - len(body))
                         return r.status, dict(r.headers), body.decode("utf-8", "replace")
                     body += chunk
                     if time.monotonic() > end:
@@ -98,7 +102,7 @@ class Client:
             raise Hung(f"{method}: the scan ran past its time limit")
         try:
             status, head, text = self.post({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}, timeout)
-        except OSError as e:  # a hung call is a check result, not a reason to stop the scanner
+        except (OSError, http.client.HTTPException) as e:  # a hung call or an answer cut off midway is a check result
             self.unanswered += 1
             text = f"No answer in {time.monotonic() - start:.0f} s: {e}"
             # but a second one in a row is, unless a new connection is answered: one pause of the machine
@@ -112,10 +116,16 @@ class Client:
             self.session = sid
         text = text.strip()
         if text.startswith("{"):
-            return json.loads(text)
+            try:
+                return json.loads(text)
+            except ValueError:
+                return {"error": {"code": status, "message": f"HTTP {status}, not JSON: {text[:300]}"}}
         for line in reversed(text.splitlines()):
             if line.startswith("data:"):
-                d = json.loads(line[5:].strip() or "null")
+                try:
+                    d = json.loads(line[5:].strip() or "null")
+                except ValueError:
+                    continue
                 if isinstance(d, dict) and ("result" in d or "error" in d):
                     return d
         return {"error": {"code": status, "message": f"HTTP {status}: {text[:300]}"}}

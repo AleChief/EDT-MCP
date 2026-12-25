@@ -47,6 +47,11 @@ class Stops(unittest.TestCase):
     def test_same(self) -> None:
         self.assertEqual(self.why(), {})
 
+    def test_a_check_broken_on_the_answer_does_not_stop_with_nothing_to_compare(self) -> None:
+        self.new["checks"].append(check("x", **CRASH))
+        self.assertEqual(scan.stops(self.new, None, None, [])[1], {})
+        self.assertEqual(set(self.why()), {"x"}, "a new check broken on the answer stops when there is a baseline")
+
     def test_regressed(self) -> None:
         self.new["checks"][1]["status"] = "fail"
         self.assertEqual(set(self.why()), {"a"})
@@ -168,10 +173,20 @@ class Shape(unittest.TestCase):
 
 
 class Server(http.server.BaseHTTPRequestHandler):
-    """POST answers with headers and then only keep-alive lines; GET /health as the class says."""
+    """POST answers with headers and then only keep-alive lines, or cut off midway; GET /health as the class says."""
     health = True
+    cut = False
 
     def do_POST(self) -> None:
+        if type(self).cut:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b'{"jsonrpc": "2.0", ')
+            self.wfile.flush()
+            self.close_connection = True
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -214,10 +229,24 @@ class Calls(unittest.TestCase):
         with self.assertRaises(Hung):
             self.client.rpc("tools/call")
 
+    def test_an_answer_cut_off_midway_is_an_unanswered_call(self) -> None:
+        self.http.RequestHandlerClass.cut = True
+        self.assertEqual(self.client.rpc("tools/call")["error"]["code"], "silent")
+        self.http.RequestHandlerClass.health = False
+        with self.assertRaises(Hung):
+            self.client.rpc("tools/call")
+
     def test_a_scan_past_its_time_limit_stops(self) -> None:
         self.client.deadline = time.monotonic() - 1
         with self.assertRaises(Hung):
             self.client.rpc("tools/list")
+
+
+class Options(unittest.TestCase):
+    def test_a_wrong_option_is_a_scanner_failure_not_a_server_down(self) -> None:
+        import subprocess
+        r = subprocess.run([sys.executable, str(Path(scan.__file__)), "--no-such-option"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 4, r.stderr)
 
 
 class Install(unittest.TestCase):

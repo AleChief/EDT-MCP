@@ -321,7 +321,7 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
     by = {c["id"]: c for c in rep["checks"]}
     down = [c["id"] for c in rep["checks"] if report.server_down(c)]  # whatever the previous version did
     found = [(c["id"], f"the check broke on the answer, {c['actual'][:300]}") for c in rep["checks"]
-             if c["cause"] == "scanner-crash" and c["status"] == "fail" and c["id"] not in was]
+             if c["cause"] == "scanner-crash" and c["status"] == "fail" and base and c["id"] not in was]  # with nothing to compare, a gap
     if diff:
         found += [(i, "worked before and stopped working") for i in diff["regressed"] if by[i]["area"] != "source" and i not in down]
         found += [(s["id"], s["what"]) for s in diff["schema"] if s["bad"]]
@@ -342,10 +342,11 @@ if __name__ == "__main__":
     try:
         code = main()
     except SystemExit as exc:
-        if not isinstance(exc.code, str):
+        if exc.code in (0, None):
             raise
-        print(exc.code, file=sys.stderr)
-        code = 4
+        if isinstance(exc.code, str):
+            print(exc.code, file=sys.stderr)
+        code = 4  # argparse exits with 2 on a wrong option, and 2 means the server went down
     except Exception:  # noqa: BLE001 - code 1 means a regression; a scanner failure must not be confused with it
         traceback.print_exc()
         code = 4
