@@ -236,6 +236,27 @@ class Previous(unittest.TestCase):
     def test_a_complete_report_is_taken_from_the_folder(self) -> None:
         self.assertEqual(self.ask(check("a")), "1.0.0")
 
+    def rescan(self, seconds: float) -> list[str]:
+        runs = [rep("1.0.0", check("server.hung", "fail")), rep("1.0.0", check("a"))]
+        runs[0]["seconds"] = seconds
+        seen = []
+        real, save = scan.scan, scan.save
+        scan.scan = lambda *a, **k: (seen.append("scan"), runs[len(seen) - 1])[1]  # type: ignore[assignment]
+        scan.save = lambda *a, **k: []  # type: ignore[assignment]
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
+                got = scan.previous(args, "1.1.0", None, lambda v: (Path(d), None))
+        finally:
+            scan.scan, scan.save = real, save  # type: ignore[assignment]
+        return [str(len(seen)), "complete" if not scan.cut_short(got) else "cut short"]
+
+    def test_a_previous_version_that_failed_once_is_scanned_again(self) -> None:
+        self.assertEqual(self.rescan(60), ["2", "complete"])
+
+    def test_a_previous_version_that_hung_is_not_waited_for_again(self) -> None:
+        self.assertEqual(self.rescan(scan.SCAN_LIMIT), ["1", "cut short"])
+
     def test_a_report_cut_short_is_scanned_again(self) -> None:
         self.assertEqual(self.ask(check("server.hung", "fail")), "scanned again")
         self.assertEqual(self.ask(check("scanner.answers.1", **CRASH)), "scanned again")

@@ -93,6 +93,9 @@ def source(version: str, cache: Path) -> Path:
     return dest
 
 
+INSTALL_LIMIT = 20 * 60  # seconds for one p2 director run; a normal one takes a few minutes
+
+
 def director(home: Path, java: Path | None, sites: list[str], ius: str, log: Path, tries: int = 3) -> None:
     """Installs components with EDT itself (p2 director). The 1C site refuses requests at times, hence several attempts."""
     exe = launcher(home)
@@ -102,8 +105,11 @@ def director(home: Path, java: Path | None, sites: list[str], ius: str, log: Pat
         cmd = ["xvfb-run", "-a", *cmd]
     for n in range(tries):
         with open(log, "wb") as out:
-            if subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode == 0:
-                return
+            try:
+                if subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=INSTALL_LIMIT).returncode == 0:
+                    return
+            except subprocess.TimeoutExpired:
+                print(f"  installation did not end in {INSTALL_LIMIT // 60} minutes", flush=True)
         print(f"  installation failed, attempt {n + 1} of {tries}", flush=True)
         time.sleep(15)
     raise SystemExit("Could not install components into EDT. End of the log:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]))

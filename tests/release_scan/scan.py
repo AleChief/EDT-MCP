@@ -279,14 +279,24 @@ def previous(args: argparse.Namespace, version: str, java: Path | None, prepared
         ready = args.out / prev / "report.json"
         if ready.is_file() and not args.fresh:
             cached = json.loads(ready.read_text(encoding="utf-8"))
-            if not any(report.server_down(c) or c["cause"] == "scanner-crash" and c["status"] == "fail" for c in cached["checks"]):
+            if not cut_short(cached):
                 return cached  # a report cut short is scanned again
         old_home, old_source = prepared(prev)  # type: ignore[operator]
     except (SystemExit, OSError, urllib.error.URLError, ValueError) as e:
         raise Unavailable(str(e.code if isinstance(e, SystemExit) else e)) from e
     base = scan(old_home, java, old_source, prev, args.keep, args.quick)
+    if cut_short(base) and base["seconds"] < SCAN_LIMIT / 4:
+        # a single failure of the previous version would leave nothing to compare with, and code 3 lets the
+        # release through; a version that hung is not waited for a second time
+        print(f"The scan of {prev} was cut short: scanning it again", flush=True)
+        base = scan(old_home, java, old_source, prev, args.keep, args.quick)
     save(base, None, args.out / prev)
     return base
+
+
+def cut_short(rep: dict) -> bool:
+    """The scan did not reach the end: the server went down or a step broke."""
+    return any(report.server_down(c) or c["cause"] == "scanner-crash" and c["status"] == "fail" for c in rep["checks"])
 
 
 def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:

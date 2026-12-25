@@ -35,7 +35,7 @@ tools that need it.
 | 0 | nothing broke | continues |
 | 1 | a regression: see "Stops the release" in the log | stops |
 | 2 | the server did not start, stopped answering, or crashed | stops |
-| 3 | the build is fine, but it could not be compared, for example the previous release did not download | continues with a warning |
+| 3 | not everything was checked: nothing broke in what ran, but the build could not be compared (the previous release did not download or did not run to the end twice) or the scanner's self-check failed | continues with a warning |
 | 4 | the scanner itself crashed | stops |
 
 A check that crashes on an answer counts as a failure: a changed answer that the scanner cannot read is a regression

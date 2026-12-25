@@ -428,7 +428,7 @@ def git(lab: Lab, edt: Edt) -> None:
     f.write_text(f.read_text(encoding="utf-8").replace("<name>Demo</name>", "<name>DemoGit</name>"), encoding="utf-8")
 
     def run(*a: str) -> str:
-        return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+        return subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "core.autocrlf=false", *a], capture_output=True, text=True, encoding="utf-8", check=True, timeout=120).stdout
     run("init", "-q", "-b", "master"), run("add", "-A"), run("commit", "-qm", "1"), run("tag", "v1"), run("checkout", "-qb", "ветка")
     k = r / "DemoGit/src/CommonModules/Цены/Module.bsl"
     k.write_text(k.read_text(encoding="utf-8").replace("Возврат 1;", "Возврат 2;"), encoding="utf-8", newline="\n")

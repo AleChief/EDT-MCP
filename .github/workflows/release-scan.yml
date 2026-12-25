@@ -97,8 +97,8 @@ jobs:
           fi
           code=0
           python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log || code=$?
-          # 3: the build itself was checked and is fine, but it could not be compared, for example
-          # because the previous release did not download. Every other non-zero code stops.
+          # 3: not everything was checked. Nothing broke in what ran, but the build could not be compared,
+          # for example because the previous release did not download. Every other non-zero code stops.
           if [ "$code" = 3 ]; then
             echo "::warning::The build was checked, but not completely: the reason is in this step's log"
             code=0
