@@ -140,6 +140,8 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
     for key, a in rep["answers"].items():
         both = [f for f in (a.get("fields"), again["answers"].get(key, {}).get("fields")) if f is not None]
         a["fields"] = sorted(set().union(*both)) if both else None
+    for key, a in again["answers"].items():  # answers of the checks taken from the second run
+        rep["answers"].setdefault(key, a)
 
 
 def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:

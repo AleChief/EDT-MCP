@@ -175,6 +175,16 @@ class TwoRuns(unittest.TestCase):
         self.assertEqual((down, why), (["server.alive"], {}))
 
 
+class Confirm(unittest.TestCase):
+    def test_answers_of_checks_taken_from_the_second_run_are_kept(self) -> None:
+        first = rep("1.0.0", check("scanner.step.0", **CRASH))
+        second = rep("1.0.0", check("b"))
+        second["answers"]["u {}"] = {"tool": "u", "args": {}, "answer": "{}", "fields": ["x"]}
+        report.confirm(first, second)
+        self.assertIn("u {}", first["answers"])
+        self.assertIn("b", {c["id"] for c in first["checks"]})
+
+
 class Shape(unittest.TestCase):
     def answer(self, text: str, data: object = None) -> Answer:
         return Answer({"result": {"content": [{"type": "text", "text": text}], **({"structuredContent": data} if data is not None else {})}})
@@ -320,6 +330,21 @@ class Previous(unittest.TestCase):
     def test_a_reference_configuration_that_did_not_load_cuts_the_scan_short(self) -> None:
         self.assertTrue(scan.cut_short(rep("1.0.0", check("import.demo", "fail"))))
         self.assertFalse(scan.cut_short(rep("1.0.0", check("import.demo"), check("a", "fail"))))
+
+    def test_a_report_written_in_part_is_scanned_again(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "1.0.0").mkdir()
+            (Path(d) / "1.0.0" / "report.json").write_text('{"version": "1.0', encoding="utf-8")
+            seen = []
+            real, save = scan.scan, scan.save
+            scan.scan = lambda *a, **k: (seen.append("scan"), rep("1.0.0", check("a")))[1]  # type: ignore[assignment]
+            scan.save = lambda *a, **k: []  # type: ignore[assignment]
+            try:
+                args = argparse.Namespace(baseline="1.0.0", release=None, site=None, out=Path(d), fresh=False, keep=False, quick=False)
+                scan.previous(args, "1.1.0", None, lambda v: (Path(d), None))
+            finally:
+                scan.scan, scan.save = real, save  # type: ignore[assignment]
+        self.assertEqual(seen, ["scan"])
 
     def test_a_report_cut_short_is_scanned_again(self) -> None:
         self.assertEqual(self.ask(check("server.hung", "fail")), "scanned again")
