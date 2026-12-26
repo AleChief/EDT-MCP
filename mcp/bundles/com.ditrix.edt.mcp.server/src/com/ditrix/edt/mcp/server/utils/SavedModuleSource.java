@@ -22,6 +22,7 @@ import org.eclipse.emf.ecore.resource.URIConverter;
 import org.eclipse.emf.ecore.resource.URIHandler;
 import org.eclipse.xtext.resource.IExternalContentSupport;
 import org.eclipse.xtext.resource.IResourceServiceProvider;
+import org.eclipse.xtext.ui.editor.IDirtyStateManagerExtension;
 
 import com.ditrix.edt.mcp.server.host.HostKind;
 import com.ditrix.edt.mcp.server.host.Log;
@@ -160,12 +161,29 @@ public final class SavedModuleSource
         return HostKind.current() != HostKind.HEADLESS && hasEditorContent(BslModuleModels.moduleUri(file));
     }
 
+    /**
+     * The BSL modules whose open editors hold unsaved text, from any thread and without the UI. For a windowed host:
+     * a dirty-state manager that is missing or cannot list its files throws, so that no caller takes it for clean.
+     */
+    public static List<URI> dirtyModuleUris()
+    {
+        if (editorContent(BslModuleUtils.BSL_LOOKUP_URI) instanceof IDirtyStateManagerExtension manager)
+        {
+            return manager.getDirtyResourceURIs().stream().filter(SavedModuleSource::isBslModule).toList();
+        }
+        throw new IllegalStateException("The BSL language has no dirty-state manager that lists its files"); //$NON-NLS-1$
+    }
+
     private static boolean hasEditorContent(URI uri)
     {
-        IResourceServiceProvider services = IResourceServiceProvider.Registry.INSTANCE.getResourceServiceProvider(uri);
-        IExternalContentSupport.IExternalContentProvider provider = services == null ? null
-            : services.get(IExternalContentSupport.IExternalContentProvider.class);
+        IExternalContentSupport.IExternalContentProvider provider = editorContent(uri);
         return provider != null && provider.hasContent(uri);
+    }
+
+    private static IExternalContentSupport.IExternalContentProvider editorContent(URI uri)
+    {
+        IResourceServiceProvider services = IResourceServiceProvider.Registry.INSTANCE.getResourceServiceProvider(uri);
+        return services == null ? null : services.get(IExternalContentSupport.IExternalContentProvider.class);
     }
 
     static boolean isBslModule(URI uri)
