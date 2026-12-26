@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import threading
 from typing import Any
@@ -99,6 +100,9 @@ class Lab:
             a.text = a.text.replace(self.root, "scan")
         a.tool, a.args = tool, sent  # type: ignore[attr-defined]
         with self.lock:
+            if os.environ.get("RELEASE_SCAN_DUMP"):  # trial only: every answer, whole
+                with open(os.environ["RELEASE_SCAN_DUMP"], "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"lab": id(self), "key": key, "tool": tool, "args": args, "raw": a.raw, "text": a.text}, ensure_ascii=False) + "\n")
             self.calls[key] = a
             self.count += 1
             if keep:

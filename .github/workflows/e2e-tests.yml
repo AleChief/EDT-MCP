@@ -902,7 +902,9 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.sha }}
           REPORT: ${{ steps.base.outputs.report }}
           BASE_P2: ${{ steps.base.outputs.build == 'true' && 'base-src/mcp/repositories/com.ditrix.edt.mcp.server.repository/target/repository' || steps.base.outputs.p2 }}
+          RELEASE_SCAN_DUMP: ${{ github.workspace }}/scan/dump.jsonl
         run: |
+          mkdir -p scan
           # The step runs under bash -e: without +e a finding (exit code 1-4) would end it before the warning.
           set +e -uo pipefail
           args=(--edt-version "${{ inputs.edt }}" --java "$JAVA_HOME" --out scan --site plugin-p2 --source . --name "$HEAD_SHA")
