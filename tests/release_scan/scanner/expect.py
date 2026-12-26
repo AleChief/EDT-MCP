@@ -581,11 +581,6 @@ def known(rs: list[Row], en: str = "") -> bool:
     return exactly([(r["Name"], r["Synonym"], r["Type"]) for r in rs], [(name, syn + en, kind) for name, syn, kind in TOP], ordered=False)
 
 
-def fold(text: str) -> str:
-    """A text as a search without letter case and without ё reads it."""
-    return text.lower().replace("ё", "е")
-
-
 def subsystems(tree: list[tuple] = m.SUBSYSTEMS, prefix: str = "", en: str = "") -> list[Row]:
     """Every subsystem of the fixture as a row of list_subsystems, in tree order."""
     out: list[Row] = []
@@ -619,9 +614,9 @@ def masked(a: Answer, **mask: Callable[[str], Any]) -> list[tuple[str, list[Row]
 
 
 def catalog_and_error(a: Answer) -> bool:
-    """The card of Catalog.Договоры from the fixture (the attribute a number of 15 digits, 2 of them fractional), then one error row for the name that does not exist."""
+    """The card of Catalog.Договоры from the fixture (its synonym in every language, the attribute a number of 15 digits, 2 of them fractional), then one error row for the name that does not exist."""
     o = m.BY_NAME["Catalog", "Договоры"]
-    want = [("Basic Properties", [{"Property": "Name", "Value": o.name}, {"Property": "Synonym", "Value": o.syn}]), ("Synonym", [{"Language": "ru", "Value": o.syn}]),
+    want = [("Basic Properties", [{"Property": "Name", "Value": o.name}, {"Property": "Synonym", "Value": o.syn}]), ("Synonym", [{"Language": k, "Value": v} for k, v in m.synonyms("Catalog.Договоры").items()]),
             ("Attributes", [{"Name": x, "Synonym": s, "Type": "*"} for x, s, _ in o.attrs]), ("Errors", [{"FQN": "Catalog.Missing", "Status": "ERROR", "Reason": "*"}])]
     return (exactly(masked(a, Reason=bool, Type=lambda v: ints(v) == [15, 2]), want) and outline(a)[1:] == ["Catalog: Договоры"] + [h for h, _ in want]
             and fields(a).get("Origin") == "core" and stated(a) == [])
@@ -1021,6 +1016,7 @@ def module_queries(d: dict[str, Any], fqn: str, kind: str, text: str, method: st
 # --- the fixture: forms and templates ---
 
 SHOWN = ("InputField", "CheckBoxField", "LabelField", "Table", "Button", "LabelDecoration")  # elements of the fixture's forms a whole layout cannot miss
+LANGUAGES = [re.search(r"<LanguageCode>(\w+)<", o.props)[1] for o in m.OBJECTS if o.kind == "Language"]  # type: ignore[index]  (codes of the fixture's languages, the default one first)
 LISTS = ("areas", "cells", "merges", "drawings")
 
 
@@ -1059,14 +1055,15 @@ def snapshot(a: Answer) -> tuple[dict[str, str], list[dict[str, Any]], list[int]
 
 
 def form_items(xml: str) -> dict[str, dict[str, Any]]:
-    """Named elements of a fixture form in document order: the tag, the nearest named element around it and the title the form gives it; the form itself under ''."""
+    """Named elements of a fixture form in document order: the tag, the nearest named element around it, the titles the form gives it by language code and the attribute it shows; the form itself under ''."""
     out: dict[str, dict[str, Any]] = {}
-    said = lambda e: e.findtext("{http://v8.1c.ru/8.3/xcf/logform}Title/{http://v8.1c.ru/8.1/data/core}item/{http://v8.1c.ru/8.1/data/core}content")  # noqa: E731
+    form, core = "{http://v8.1c.ru/8.3/xcf/logform}", "{http://v8.1c.ru/8.1/data/core}"
+    said = lambda e: {x.findtext(core + "lang"): x.findtext(core + "content") for x in e.findall(f"{form}Title/{core}item")}  # noqa: E731
 
     def walk(e: ET.Element, parent: str | None) -> None:
         tag, name = e.tag.rsplit("}", 1)[-1], e.get("name")
         if name and tag not in ("Event", "Attribute", "Column", "Command"):
-            out[name] = {"tag": tag, "parent": parent, "title": said(e)}
+            out[name] = {"tag": tag, "parent": parent, "title": said(e), "shows": (e.findtext(form + "DataPath") or "").rsplit(".", 1)[-1]}
             parent = name
         if tag not in ("Attributes", "Commands"):
             for x in e:
@@ -1078,7 +1075,14 @@ def form_items(xml: str) -> dict[str, dict[str, Any]]:
 
 
 def layout(a: Answer, mode: str, xml: str = m.FORM_DOC) -> bool:
-    """A snapshot of the document form in this mode."""
+    """A snapshot of the document form in this mode, drawn in the language its form element states, a language of the fixture; in one of them where it states none."""
+    said = re.search(r"^ +languageCode: (\S+)$", a.text, re.M)
+    langs = [said[1]] if said else LANGUAGES
+    return set(langs) <= set(LANGUAGES) and any(layout_in(a, mode, xml, lang) for lang in langs)
+
+
+def layout_in(a: Answer, mode: str, xml: str, lang: str) -> bool:
+    """A snapshot of the form drawn in this language: a title is the one the form gives in it; where the form gives it in another language only, the form has none and a field is titled by the attribute it shows, which the fixture gives no synonym in that language."""
     top, nodes, cut = snapshot(a)
     items = form_items(xml)
     form, order, count = items.pop(""), list(items), int(top["elementCount"])
@@ -1102,13 +1106,13 @@ def layout(a: Answer, mode: str, xml: str = m.FORM_DOC) -> bool:
     for x in mine:
         item = items[x["name"]]
         word = re.search(r"(Group|Field)$|$", item["tag"])[0]  # type: ignore[index]
-        if around(x) != item["parent"] or not x["kind"].endswith(word or x["kind"]) or kinds.setdefault(item["tag"], x["kind"]) != x["kind"] or (item["title"] is not None and x["title"] not in ("", None, item["title"])):
+        if around(x) != item["parent"] or not x["kind"].endswith(word or x["kind"]) or kinds.setdefault(item["tag"], x["kind"]) != x["kind"] or (item["title"] and x["title"] not in ("", None, item["title"].get(lang, item["shows"]))):
             return False
     at_ = iter(order)
-    titled = [k for k in seen[:None if whole else -1] if items[k]["title"]]
+    titled = [k for k in seen[:None if whole else -1] if items[k]["title"].get(lang)]
     return (all(x in at_ for x in seen) and len(set(seen)) == len(seen) and seen[:2] == order[:2] and (clipped or {k for k, v in items.items() if v["tag"] in SHOWN} <= set(seen))
-            and all(any(x["title"] == items[k]["title"] for x in mine if x["name"] == k) for k in titled)
-            and [nodes[0]["depth"], nodes[0]["name"], nodes[0]["title"]] == [0, None, form["title"]] and bool(nodes[0]["kind"]) and all(x["depth"] > 0 for x in nodes[1:]))
+            and all(any(x["title"] == items[k]["title"][lang] for x in mine if x["name"] == k) for k in titled)
+            and [nodes[0]["depth"], nodes[0]["name"], nodes[0]["title"]] == [0, None, form["title"].get(lang, "")] and bool(nodes[0]["kind"]) and all(x["depth"] > 0 for x in nodes[1:]))
 
 
 def sheet() -> dict[str, Any]:
@@ -1236,13 +1240,15 @@ ERRORS = [error(ORDER, "ObjectModule", "РаботаСЗаказами.", "undef
 
 
 def sound(r: Row) -> bool:
-    """A problem row that can be a row of this project."""
-    if not (r["Description"] and re.fullmatch(r"[a-z][a-z0-9-]*", r["Check code"]) and r["Fix registered"] in ("", "yes") and ".".join(r["Location"].split(".")[:2]) in PLACES):
+    """A problem row that can be a row of this project: of an object of the fixture, or of a module of the fixture (of an object, of its form or command, of the configuration) at a line the module has."""
+    home, names = r["Location"].split("."), r["fqn"].split(".")[1::2]  # the names on the address: the object, then its form or command
+    if not (r["Description"] and re.fullmatch(r"[a-z][a-z0-9-]*", r["Check code"]) and r["Fix registered"] in ("", "yes")):
         return False
     if not r["fqn"]:
-        return r["moduleType"] == r["Line"] == ""
+        return r["moduleType"] == r["Line"] == "" and ".".join(home[:2]) in PLACES
     text = CODE.get(f'{r["fqn"]} {r["moduleType"]}')
-    if text is None or not r["Location"].startswith(m.ru_name(r["fqn"]) + ".") or not r["Line"].isdigit() or not 1 <= int(r["Line"]) <= len(text.splitlines()):
+    own = len(home) == 2 if r["fqn"] == "Configuration" else ".".join(home[:2]) == m.ru_name(".".join(r["fqn"].split(".")[:2])) and home[1::2][:len(names)] == names and len(home) > 2 * len(names)
+    if text is None or not own or not r["Line"].isdigit() or not 1 <= int(r["Line"]) <= len(text.splitlines()):
         return False
     line = text.splitlines()[int(r["Line"]) - 1]
     return all(x in line for x in re.findall(r"[\"'](\w+)[\"']", r["Description"]) if re.search(r"\b" + re.escape(x) + r"\b", text))
@@ -1293,14 +1299,16 @@ def paged(a: Answer, total: int, offset: int, shown: int) -> bool:
     return stated(a, True) == notice(total, offset, shown) and [k for q in quotes(a) for k in ints(q)] == [offset + shown]
 
 
-def with_places(a: Answer, b: Answer) -> bool:
-    """The same rows with three more columns."""
+def with_places(a: Answer, b: Answer, c: Answer) -> bool:
+    """The rows of b with three more columns: the offset, the length and the documentation flag that the structured answer c gives for the same problems; a place points into the module at the row's line, a problem without a line has none."""
     ra, rb = one(a), one(b)
     added = [k for k in ra[0] if k not in rb[0]]
+    (flag,) = [k for k in added if k not in ("Offset", "Length")]
     placed = lambda r: pointed(f'{r["fqn"]} {r["moduleType"]}', int(r["Line"]), int(r["Offset"]), int(r["Length"]), r["Description"]) if r["Line"] else r["Offset"] == r["Length"] == ""  # noqa: E731
-    return (set(added) > {"Offset", "Length"} and len(added) == 3 and [{k: v for k, v in r.items() if k not in added} for r in ra] == rb and len(rb) == 5
-            and all(sound(r) for r in rb) and all(placed(r) and r[next(k for k in added if k not in ("Offset", "Length"))] in YES for r in ra) and any(r["Line"] for r in ra)
-            and stated(a, True) == stated(b, True) and quotes(a) == quotes(b) and paged(a, n(b), 0, 5))
+    known_ = [[p["message"], p["objectPresentation"], str(p.get("line", "")), str(p.get("offset", "")), str(p.get("length", "")), str(p["hasDocumentation"]).lower()] for p in c.d["problems"]]
+    return (set(added) > {"Offset", "Length"} and [{k: v for k, v in r.items() if k not in added} for r in ra] == rb and all(sound(r) and placed(r) for r in ra)
+            and exactly([[r["Description"], r["Location"], r["Line"], r["Offset"], r["Length"], r[flag]] for r in ra], known_, ordered=False)
+            and len({bool(r["Line"]) for r in ra}) == 2 and stated(a, True) == stated(b, True) == [len(rb)] and quotes(a) == quotes(b) == [])
 
 
 def summed(a: Answer) -> dict[str, int]:
@@ -1343,11 +1351,21 @@ def top_groups(a: Answer, b: Answer, top: int) -> bool:
     return sliced(na, nb, 0, top) and [ta, ca, pa] == [tb, cb, top]
 
 
-def check_card(a: Answer, check: str) -> bool:
-    """The description of a check: titled with the check, its table of properties with the Check ID, none twice and all filled, then sections of text."""
+def check_card(a: Answer, c: Answer, check: str) -> bool:
+    """The description of a check: titled with the check; its table of properties, none twice and all filled, states the check and what its record in the list of checks c says: the title, the default severity and the type;
+    then sections of text, among them the link of the standard the table names and the class that implements the check, in the package of the check's contributor."""
     rs = one(a, 0)
     props = {list(r.values())[0].strip("*"): list(r.values())[1] for r in rs}
-    return title(a) == [check] and props["Check ID"] == check and len(props) == len(rs) > 2 and all(props.values()) and len(outline(a)) > 2 and len(content(a)) > 2
+    (known_,) = [x for x in checks(c) if x["checkId"] == check]
+    standard, linked = urls(props.get("1C Standard", "")), urls("\n".join(prose(a)))
+    classes = [x for x in blocks(a, raw=True) if len(x) == 1 and re.fullmatch(re.escape(known_["contributorId"]) + r"(\.\w+)+", x[0].strip())]
+    return (title(a) == [check] and [props[k] for k in ("Check ID", "Title", "Severity", "Type")] == [check, known_["title"], known_["defaultSeverity"], known_["type"]] and known_["hasDocumentation"] is True
+            and len(props) == len(rs) > 4 and all(props.values()) and len(outline(a)) > 2 and len(content(a)) > 2 and bool(standard) and set(standard) <= set(linked) and len(classes) == 1)
+
+
+def urls(text: str) -> list[str]:
+    """Targets of the Markdown links of a text, in order."""
+    return re.findall(r"\]\((https?://[^)\s]+)\)", text)
 
 
 # --- checks, markers, documentation, guides ---
@@ -1702,6 +1720,22 @@ def reference(a: Answer, b: Answer, name: str, category: str) -> dict[str, Any]:
     if not (head == name in index[category] and not tables(a) and len(facts) > 2 and isinstance(facts["Sources"], list) and all(re.fullmatch(r"\[[^\]]+\]\(https?://\S+\)", x) for x in facts["Sources"])):
         raise ValueError("not the reference entry")
     return facts
+
+
+def profile_entry(a: Answer, b: Answer, c: Answer, name: str) -> bool:
+    """The reference entry of a capture profile is the entry the capture preview c of this profile ends with, label by label, and the configuration generated there has its events in its order, its cutoff and its retention."""
+    facts, made = reference(a, b, name, "profiles"), preview(c)
+    return (made["profile"] == name and facts == made["facts"] and facts["Events"].split(", ") == made["events"] and not made["more"]
+            and int(facts["Minimum duration (ms)"]) * 1000 == made["cut"] and ints(facts["Retention (hours)"]) == [int(made["attrs"]["history"])])
+
+
+def problem_entry(a: Answer, b: Answer, c: Answer, name: str) -> bool:
+    """The reference entry of a problem sends to the profile of the capture preview c: it names that profile and the cutoff in milliseconds that the profile's own entry and generated configuration have;
+    the events its evidence names are events the profile captures, and a threshold cites one of the entry's sources."""
+    facts, made = reference(a, b, name, "problems"), preview(c)
+    named = set(re.findall(r"[A-Z][A-Z0-9]+", facts["Evidence"])) & set(fields(b)["events"].split(", "))
+    return (facts["Profile"].split()[0] == made["profile"] and ints(facts["Profile"]) == [int(made["facts"]["Minimum duration (ms)"])] and made["cut"] == ints(facts["Profile"])[0] * 1000 > 0
+            and bool(named) and named <= set(made["events"]) and set(urls(" ".join(facts.get("Thresholds", [])))) <= set(urls(" ".join(facts["Sources"]))))
 
 
 def preview(a: Answer) -> dict[str, Any]:

@@ -2,8 +2,9 @@
 
 A row: P(tool, parameter, other arguments, value, test, "what is expected").
 The test gets the answer a, the answer without the parameter b (b = None for required ones) and, when the row names the
-arguments of a complete answer in `whole`, that answer c. It compares the whole parsed answer with what it must be; the
-helpers that read answers and compute the expected ones from the fixture are in expect.py.
+arguments of a complete answer in `whole`, that answer c: of the same tool, or of the tool named in `source` when the
+facts an answer must agree with are known to another tool. It compares the whole parsed answer with what it must be;
+the helpers that read answers and compute the expected ones from the fixture are in expect.py.
 projectName is filled in automatically. A parameter missing here is marked "no check" in the report.
 """
 
@@ -17,11 +18,11 @@ from .client import Answer, canon
 from .expect import (
     activity, after, assignable, at, bad_field, BAD_QUERY, bare, blocks, bodies, brief, by_check, by_fqns, callees, callers, callers_chain, callers_page, CALLS, catalog_and_error, chapter, check_card,
     check_groups, checks, CODE, COMMON, concise, content, context, controlled_properties, count, data_sets, DCS, DCS_QUERY, defined, DEMO, described, detailed, doc_filter, doc_page, doc_tree,
-    documented, drawn, dynamic_list, ERRORS, EVENTS, exactly, EXT, fields, fold, FORM, found_in, frame, front, full_card, GOOD_QUERY, grep, guide_hits, guide_params, guide_summary, help_text, history,
+    documented, drawn, dynamic_list, ERRORS, EVENTS, exactly, EXT, fields, FORM, found_in, frame, front, full_card, GOOD_QUERY, grep, guide_hits, guide_params, guide_summary, help_text, history,
     hit_files, hit_lines, holds, inventory, journal, known, later, layout, lines, LIST, listed, LOG, log_records, marked, markers, marks, method, methods_of, module, module_queries, MODULE_ROWS, n,
     newest, nothing, notice, OBJECT_MODULE, occurrences, of_object, one, options, ORDER, ORDER_ASSIST, ORDER_STRUCTURES, ORDERS, other_place, outline, PACKAGE, paged, part, picture, pictures, png,
-    POSTING_CALLEES, POSTING_STRUCTURES, previewed, PRICE_ASSIST, PRICE_CALLERS, PRICE_UNRESOLVED, PRICES, PRINT, profiles, projects, property_table, QUESTION, QUESTION_FORM, quotes, read_whole,
-    reference, references, references_page, references_scope, refusal, rights_after, rights_in_english, ROUND_CALLERS, ROUND_TAKEN, same, same_but, SCHEMA, schema_xml, selected, SINCE, sliced,
+    POSTING_CALLEES, POSTING_STRUCTURES, previewed, PRICE_ASSIST, PRICE_CALLERS, PRICE_UNRESOLVED, PRICES, PRINT, problem_entry, profile_entry, profiles, projects, property_table, QUESTION, QUESTION_FORM, quotes, read_whole,
+    references, references_page, references_scope, refusal, rights_after, rights_in_english, ROUND_CALLERS, ROUND_TAKEN, same, same_but, SCHEMA, schema_xml, selected, SINCE, sliced,
     snapshot, sound, sources, stated, statistics, structure, subsystem, subsystems, summed, symbol, tables, tagged, task_markers, template_area, template_page, TEXTS, threads, TJ, tj_page, tj_rows,
     TOP, top_groups, totals, TRICKY, TWICE_CALLEES, UNDEFINED, UNTIL, valid_package, verdict, where, with_places, xdto_page,
 )
@@ -48,6 +49,7 @@ class P(NamedTuple):
     want: str
     sev: str = "major"
     whole: dict[str, Any] | None = None  # arguments of the complete answer a page is a part of; given to the test as c
+    source: str = ""  # the tool that is asked for c when it is not the row's own
 
 
 # A refusal is an allowed answer only here: everywhere else an answer with an error passes no check of a parameter.
@@ -65,6 +67,7 @@ def passes(e: P, a: Answer, b: Answer | None, c: Answer | None = None) -> bool:
 
 
 Q, PROC, CHECK = "Пересчитать", "Процедура", "module-unused-local-variable"  # what the search rows look for; the check the list is narrowed to
+NAMING = "bsl-variable-name-invalid"  # the check whose description is read: it fires in Сложный, and its card says of it what EDT does (the cards that do not are reported by checks.descriptions)
 FOUND, FOUND_DCS = grep(Q, CODE), grep("name", DCS)
 PREVIEW = {"mode": "preview", "location": "scan/tl", "profile": "db"}
 EFFECTS = [
@@ -75,8 +78,8 @@ EFFECTS = [
       "exactly the five catalog rows of the whole list, whole, and the total 5"),
     P("get_metadata_objects", "nameFilter", {}, "НОМЕН", lambda a, b: where(one(a), one(b), lambda r: "номен" in r["Name"].lower()) and known(one(b)) and frame(a, b, [3]),
       "exactly the three rows of the whole list whose name holds 'номен' in any letter case, and the total 3"),
-    P("get_metadata_objects", "textFilter", {}, "учет", lambda a, b: where(one(a), one(b), lambda r: "учет" in fold(r["Name"] + "\n" + r["Synonym"])) and known(one(b)) and frame(a, b, [1]),
-      "exactly the rows of the whole list whose name or synonym holds the word, ё read as е: the one report whose synonym alone has it, and the total 1"),
+    P("get_metadata_objects", "textFilter", {}, "УЧЁТ", lambda a, b: where(one(a), one(b), lambda r: "учёт" in (r["Name"] + "\n" + r["Synonym"]).lower()) and known(one(b)) and frame(a, b, [1]) and not any("учёт" in x[0].lower() for x in TOP),
+      "exactly the rows of the whole list whose name or synonym holds the word in any letter case: the one report whose synonym alone has it, and the total 1"),
     P("get_metadata_objects", "limit", {}, 3, lambda a, b: sliced(one(a), one(b), 0, 3) and known(one(b)) and frame(a, b, notice(len(TOP), 0, 3)) and stated(b) == [len(TOP)],
       "rows 1-3 of the whole list, whole; the count line says the total, 1-3 of it and the next offset 3"),
     P("get_metadata_objects", "offset", {"limit": 3}, 3, lambda a, b, c: sliced(one(a), one(c), 3, 3) and known(one(c)) and frame(a, c, notice(len(TOP), 3, 3)) and stated(c) == [len(TOP)],
@@ -84,7 +87,7 @@ EFFECTS = [
     P("get_metadata_objects", "language", {}, "en", lambda a, b: known(one(a), m.EN) and known(one(b)) and [r["Name"] for r in one(a)] == [r["Name"] for r in one(b)] and frame(a, b, [len(TOP)]),
       "every object of the fixture with its English synonym, in the order of the default answer, which has the Russian ones"),
     P("get_metadata_details", "objectFqns", {}, ["Справочник.Договоры", "Catalog.Missing"], lambda a, b: catalog_and_error(a),
-      "the card of Catalog.Договоры (name, synonym, the attribute Сумма, a number of 15.2) and one ERROR row for Catalog.Missing"),
+      "the card of Catalog.Договоры (name, the synonym in both languages, the attribute Сумма, a number of 15.2) and one ERROR row for Catalog.Missing"),
     P("get_metadata_details", "full", {"objectFqns": [ORDER]}, True, full_card,
       "all properties, the values the fixture sets among them; the short card's tables with the same added columns in every attribute row; produced types with distinct ids"),
     P("get_metadata_details", "assignable", {"objectFqns": ["Catalog.Договоры.Attribute.Сумма"]}, True, lambda a, b: assignable(a, "Catalog.Договоры.Attribute.Сумма") and not [r for _, x in tables(b) for r in x if "Kind" in r],
@@ -326,8 +329,9 @@ EFFECTS = [
     P("get_project_errors", "offset", {"limit": 4}, 2,
       lambda a, b, c: sliced(one(a), one(c), 2, 4) and exactly(one(b), one(c)[:4]) and all(sound(r) for r in one(c)) and len(one(c)) == n(c) and paged(a, n(c), 2, 4) and paged(b, n(c), 0, 4),
       "rows 3-6 of the complete list, whole; the same total, the next offset 6", whole={"limit": 1000}),
-    P("get_project_errors", "responseFormat", {"limit": 5}, "detailed", with_places,
-      "the same five rows and counters; three columns added: offset and length that point into the module at the row's line (empty without a line), and a true/false flag of documentation"),
+    P("get_project_errors", "responseFormat", {"objects": [TRICKY]}, "detailed", with_places,
+      "the same rows of Сложный and the same count; three columns added: the offset, the length and the documentation flag that the structured answer gives for each problem; a place points into the module at the row's line and is empty without a line",
+      whole={"objectFqns": [TRICKY, "Catalog.Missing"]}),
     P("get_problem_summary", "groupBy", {}, "check", lambda a, b, c: by_check(c, b, True) and top_groups(a, c, check_groups(a)[1][2]) and by_check(a, b),
       "the first groups of the complete list by check, the rest folded with its number of groups and problems; per severity the complete list adds up to the plain summary; a problem of common-module-type per common module",
       whole={"groupBy": "check", "top": 1000}),
@@ -338,8 +342,9 @@ EFFECTS = [
       "one problem, an error (the one call of an undefined function in the fixture); the total and the project row are 1"),
     P("get_problem_summary", "modules", {}, [{"fqn": TRICKY}], lambda a, b: summed(a)["ERRORS"] == 1 and list(summed(a)) == list(summed(b)) and all(summed(a)[s] <= k for s, k in summed(b).items()) and 1 < sum(summed(a).values()) < sum(summed(b).values()),
       "the counts of the module Сложный: its one error, per severity not more than in the whole summary, the total and the project row equal to their sum"),
-    P("get_check_description", "checkId", {}, "common-module-type", lambda a, b: check_card(a, "common-module-type"),
-      "a card titled with the check: a table of properties, none twice and all filled, the Check ID among them equal to the check, then sections of text"),
+    P("get_check_description", "checkId", {}, NAMING, lambda a, b, c: check_card(a, c, NAMING),
+      "a card titled with the check: a table of properties, none twice and all filled, with the Check ID and the title, default severity and type that the list of checks gives for this check; then sections of text that link the standard the table names and name the implementing class in the package of the check's contributor",
+      whole={"action": "list", "limit": 200, "offset": 0}, source="project_checks"),
     P("project_checks", "checkIds", {"action": "list"}, [CHECK],
       lambda a, b: where([bare(x) for x in checks(a)], checks(b), lambda x: x["checkId"] == CHECK) and a.d["total"] == 1 and a.d["offset"] == 0 and same_but(a, b, "checks", "total", "returned"),
       "the record of this check as in the whole list, with its parameters, counted as the only one"),
@@ -430,10 +435,11 @@ EFFECTS = [
       "the only event with the text in this property, the whole row; without the property the search is refused"),
     P("get_tech_log", "limit", EVENTS, 2, lambda a, b: tj_page(a, b, 0, 2), "the first two events of the five, whole rows, the total, the range shown and the next offset"),
     P("get_tech_log", "offset", EVENTS, 4, lambda a, b: tj_page(a, b, 4, None), "the fifth event of the five, the whole row, the total and the range shown"),
-    P("get_tech_log", "problem", {"mode": "describe"}, "slow-db", lambda a, b: "Profile" in reference(a, b, "slow-db", "problems"),
-      "one entry headed slow-db, a problem of the index: every labelled value filled, linked sources, the profile it sends to is a profile of the index"),
-    P("get_tech_log", "profile", {"mode": "describe"}, "locks", lambda a, b: all(v.isdigit() for v in [reference(a, b, "locks", "profiles")[k] for k in ("Minimum duration (ms)", "Retention (hours)")]) and len(set(reference(a, b, "locks", "profiles")["Events"].split(", "))) > 1,
-      "one entry headed locks, a profile of the index: its events are distinct events of the index, its minimum duration and retention are whole numbers, every labelled value filled, linked sources"),
+    P("get_tech_log", "problem", {"mode": "describe"}, "slow-db", lambda a, b, c: problem_entry(a, b, c, "slow-db"),
+      "one entry headed slow-db, a problem of the index: every labelled value filled, linked sources; the profile it sends to is db with the cutoff the capture preview of db has, the events its evidence names are events db captures, its thresholds cite its sources", whole=PREVIEW, source="manage_tech_log"),
+    P("get_tech_log", "profile", {"mode": "describe"}, "locks", lambda a, b, c: profile_entry(a, b, c, "locks"),
+      "one entry headed locks, a profile of the index: label by label the entry the capture preview of locks shows, with the events, in their order, the cutoff and the retention of the configuration generated there",
+      whole={**PREVIEW, "profile": "locks"}, source="manage_tech_log"),
     P("manage_tech_log", "profile", {"mode": "preview", "location": "scan/tl"}, "locks", lambda a, b: previewed(a, b, profile="locks"),
       "the configuration of the locks profile: the events its reference names, with its minimum duration, the table of exactly these elements; the rest as without the parameter"),
     P("manage_tech_log", "thresholdMs", {**PREVIEW, "profile": "slow-calls"}, 777, lambda a, b: previewed(a, b, thresholdMs=777),

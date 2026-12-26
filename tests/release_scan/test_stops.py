@@ -1066,17 +1066,34 @@ class Effects(unittest.TestCase):
     def test_a_reference_entry_and_a_capture_preview_agree_with_themselves(self) -> None:
         index = md("**events:** TLOCK, SDBL\n\n**properties:** Sql\n\n**profiles:** locks, db\n\n**problems:** slow-db\n")
         card = lambda name, events: f"## {name}\n\n**Meaning:** Lock waits.\n\n**Events:** {events}\n\n**Minimum duration (ms):** 0\n\n**Retention (hours):** 1\n\n**Sources:**\n\n- [doc](https://example.org/doc)\n"
-        self.assertTrue(run("get_tech_log", "profile", md(card("locks", "TLOCK, SDBL")), index))
-        self.assertFalse(run("get_tech_log", "profile", md("## locks\n"), index), "the heading alone")
-        self.assertFalse(run("get_tech_log", "profile", md(card("locks", "TLOCK, CALL")), index), "an event the index does not list")
-        self.assertFalse(run("get_tech_log", "profile", md(card("other", "TLOCK, SDBL")), index), "a profile the index does not list")
-        self.assertFalse(run("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n\n" + card("db", "TLOCK, SDBL")), index), "a description of another profile")
 
         def preview(name: str, events: list, history: int = 1, note: str = "", config: list = None) -> Answer:
             log = "".join(f'<event><eq property="name" value="{x}"/></event>' for x in config or events)
             xml = f'<config xmlns="http://v8.1c.ru/v8/tech-log"><log location="scan/tl" history="{history}">{log}<property name="all"/></log></config>'
             rows = [{"Element": x, "Effect / reason": "why", "Cost": "low"} for x in ["log", "event", "property"] + ["event " + x for x in config or events]]
             return md(f"# Capture preview\n\n```xml\n{xml}\n```\n{note}\n" + table(rows) + "\n" + card(name, ", ".join(events)))
+        locks = preview("locks", ["TLOCK", "SDBL"])  # the capture preview of the profile: its reference entry and the configuration generated for it
+        self.assertTrue(run("get_tech_log", "profile", md(card("locks", "TLOCK, SDBL")), index, locks))
+        self.assertFalse(run("get_tech_log", "profile", md("## locks\n"), index, locks), "the heading alone")
+        self.assertFalse(run("get_tech_log", "profile", md(card("locks", "TLOCK, CALL")), index, locks), "an event the index does not list")
+        self.assertFalse(run("get_tech_log", "profile", md(card("other", "TLOCK, SDBL")), index, locks), "a profile the index does not list")
+        self.assertFalse(run("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n\n" + card("db", "TLOCK, SDBL")), index, locks), "a description of another profile")
+        self.assertFalse(run("get_tech_log", "profile", md(card("locks", "SDBL, TLOCK")), index, locks), "the events in another order than the preview generates")
+        self.assertFalse(run("get_tech_log", "profile", md(card("locks", "TLOCK, SDBL").replace("Lock waits", "Other waits")), index, locks), "a value the preview's entry does not have")
+
+        def timed(name: str, events: list, ms: int) -> Answer:
+            """The capture preview of a profile whose events are cut at ms milliseconds."""
+            log = "".join(f'<event><eq property="name" value="{x}"/><ge property="durationus" value="{ms * 1000}"/></event>' for x in events)
+            xml = f'<config xmlns="http://v8.1c.ru/v8/tech-log"><log location="scan/tl" history="1">{log}<property name="all"/></log></config>'
+            rows = [{"Element": x, "Effect / reason": "why", "Cost": "low"} for x in ["log", "event", "property"] + ["event " + x for x in events] + ["durationus"]]
+            entry = card(name, ", ".join(events)).replace("**Minimum duration (ms):** 0", f"**Minimum duration (ms):** {ms}")
+            return md(f"# Capture preview\n\n```xml\n{xml}\n```\n\n" + table(rows) + "\n" + entry)
+        db = timed("db", ["SDBL"], 5000)
+        problem = lambda profile, evidence, ms=5000: md(f"## slow-db\n\n**Meaning:** Slow SQL.\n\n**Evidence:** {evidence} durations.\n\n**Profile:** {profile} defaults to a {ms} ms cutoff.\n\n**Sources:**\n\n- [doc](https://example.org/doc)\n")  # noqa: E731
+        self.assertTrue(run("get_tech_log", "problem", problem("db", "SDBL"), index, db))
+        self.assertFalse(run("get_tech_log", "problem", problem("locks", "SDBL"), index, db), "sends to another profile than the preview's")
+        self.assertFalse(run("get_tech_log", "problem", problem("db", "SDBL", 4000), index, db), "a cutoff the profile does not have")
+        self.assertFalse(run("get_tech_log", "problem", problem("db", "TLOCK"), index, db), "evidence the profile does not capture")
         b = preview("db", ["SDBL", "EXCP"])
         self.assertTrue(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], 13), b))
         self.assertFalse(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], note='<!-- history="13" -->'), b), "13 only in a comment")

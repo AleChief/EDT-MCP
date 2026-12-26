@@ -43,12 +43,12 @@ def params(lab: Lab) -> None:
     """Every parameter has a visible effect."""
     done = set()
     for e in EFFECTS:
-        if not lab.has(e.tool, e.param):
+        if not lab.has(e.tool, e.param) or not lab.has(e.source or e.tool):
             continue
         done.add((e.tool, e.param))
         rest = with_project(lab, e.tool, e.rest)
         b = lab.call(e.tool, rest) if e.param not in lab.schema[e.tool]["required"] else None
-        c = lab.call(e.tool, with_project(lab, e.tool, e.whole)) if e.whole is not None else None
+        c = lab.call(e.source or e.tool, with_project(lab, e.source or e.tool, e.whole)) if e.whole is not None else None
         a = lab.call(e.tool, {**rest, e.param: e.value}, keep=e.tool not in ("get_mcp_history", "get_bm_activity"))
         lab.try_(f"param.{e.tool}.{e.param}", f"{e.param}: the effect is visible", lambda x: passes(e, x, b, c), a, tool=e.tool, param=e.param, area="param", sev=e.sev, cause="param-no-effect" if b is not None and b.text == a.text else "param-wrong", expected=e.want)
     lab.done_params = done  # type: ignore[attr-defined]

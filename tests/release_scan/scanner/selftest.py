@@ -10,10 +10,10 @@ from .lab import Lab
 def run(lab: Lab) -> None:
     blind = []
     for e in EFFECTS:
-        if not lab.has(e.tool, e.param) or e.param in lab.schema[e.tool]["required"] or e.value in ("ru", "Demo") or (e.tool, e.param) in OK:
+        if not lab.has(e.tool, e.param) or not lab.has(e.source or e.tool) or e.param in lab.schema[e.tool]["required"] or e.value in ("ru", "Demo") or (e.tool, e.param) in OK:
             continue
         b = lab.call(e.tool, checks.with_project(lab, e.tool, e.rest))
-        c = lab.call(e.tool, checks.with_project(lab, e.tool, e.whole)) if e.whole is not None else None
+        c = lab.call(e.source or e.tool, checks.with_project(lab, e.source or e.tool, e.whole)) if e.whole is not None else None
         try:
             if passes(e, b, b, c):
                 blind.append(f"{e.tool}.{e.param}")

@@ -126,8 +126,8 @@ def properties(lab: Lab, p: Project) -> None:
                 want[name] = str(v)
             elif kind == "STRING":
                 v = want[name] = "90" if name == "scale" else "Проба"
-            elif kind == "LOCALIZED_STRING":
-                v, want[name] = "Проба", "ru=Проба"
+            elif kind == "LOCALIZED_STRING":  # a string sets the default language; the other languages stay as the fixture has them
+                v, want[name] = "Проба", ", ".join(f"{k}={t}" for k, t in {**(m.synonyms(f) if name == "synonym" else {}), "ru": "Проба"}.items())
             else:
                 continue
             plan.append({"name": name, "value": v})

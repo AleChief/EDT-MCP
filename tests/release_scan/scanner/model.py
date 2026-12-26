@@ -562,6 +562,14 @@ SUBSYSTEMS: list[tuple] = [
     ("Склад", "Склад", ["Catalog.Склады", "Catalog.Номенклатура", "AccumulationRegister.ТоварыНаСкладах", "AccountingRegister.Хозрасчетный"], []),
     ("Администрирование", "Администрирование", ["Role.Менеджер", "ScheduledJob.ЗагрузкаКурсов", "Bot.Помощник", "Catalog.НоменклатураПрисоединенныеФайлы", "ChartOfAccounts.Хозрасчетный"], []),
 ]
+
+
+def synonyms(fqn: str) -> dict[str, str]:
+    """Synonyms of an object or a top subsystem of the main configuration by language code, the default language first; other addresses have no second language, so nothing is given for them."""
+    known = {f"{o.kind}.{o.name}": o.syn for o in OBJECTS} | {f"Subsystem.{s[0]}": s[1] for s in SUBSYSTEMS}
+    return {"ru": known[fqn], "en": known[fqn] + EN} if fqn in known else {}
+
+
 CONFIG = {"name": "ПроверочнаяКонфигурация", "syn": "Проверочная конфигурация", "version": "3.1.4.15", "vendor": "Пример & Ко"}
 CONFIG_MODULES = {"Ext/SessionModule.bsl": "", "Ext/ManagedApplicationModule.bsl": "", "Ext/ExternalConnectionModule.bsl": "", "Ext/OrdinaryApplicationModule.bsl": ""}
 
