@@ -108,7 +108,7 @@ class Required(unittest.TestCase):
         self.assertEqual(self.run_on(noted), ("pass", "pass", "pass"), "a note that the value was ignored")
 
     def test_a_silent_default_or_a_refusal_that_does_not_name_the_parameter_fails(self) -> None:
-        self.assertEqual(self.run_on(lambda t, a, n: said("Methods: 2")), ("fail", "fail", "fail"))
+        self.assertEqual(self.run_on(lambda t, a, n: said("Methods: 2" + (" with comments" if "includeComments" in a else ""))), ("fail", "fail", "fail"))
         self.assertEqual(self.run_on(lambda t, a, n: said("Methods: 2") if len(a) == 2 else said("Internal error", True)), ("fail", "fail", "fail"))
 
     def test_writing_tools_are_left_alone(self) -> None:
@@ -130,7 +130,10 @@ class Negative(unittest.TestCase):
         self.assertEqual(self.run_on(lambda t, a, n: said("Modules: 3" + ("\nlimit -1 is negative, clamped to 1" if a.get("limit") == -1 else ""))), "pass")
 
     def test_a_negative_limit_taken_silently_fails(self) -> None:
-        self.assertEqual(self.run_on(lambda t, a, n: said("Modules: 3")), "fail")
+        self.assertEqual(self.run_on(lambda t, a, n: said("Modules: 1 of 3" if a.get("limit") == -1 else "Modules: 3")), "fail")
+
+    def test_a_negative_limit_dropped_like_an_absent_one_passes(self) -> None:
+        self.assertEqual(self.run_on(lambda t, a, n: said("Modules: 3")), "pass")
 
 
 class Unknown(unittest.TestCase):

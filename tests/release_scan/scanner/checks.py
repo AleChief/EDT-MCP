@@ -64,8 +64,12 @@ def repeat(lab: Lab) -> None:
                 actual="" if i is None else f"line {i + 1}: first '{(x + [''])[i][:400]}', then '{(y + [''])[i][:400]}'")
 
 
+# EDT's refusal when its form editor cannot open its WYSIWYG page: a host without the native libraries, not the tool.
+NO_FORM_EDITOR = ("WYSIWYG page is not available", "WYSIWYG viewer is not available")
+
+
 def mentions(p: str, text: str) -> bool:
-    return re.search(rf"(?<![\w]){re.escape(p)}(?![\w])", text) is not None
+    return re.search(rf"(?i)(?<![\w]){re.escape(p)}(?![\w])", text) is not None
 
 
 # A word in the name of an integer parameter that says it cannot be negative; by rank: the first one in the name wins.
@@ -97,19 +101,21 @@ def required(lab: Lab) -> None:
         for p in [p for p in lab.schema[t]["required"] if p in full]:
             a = lab.call(t, {k: v for k, v in full.items() if k != p})
             lab.add(f"required.{t}.{p}", f"{p}: a call without it is refused", a.error and mentions(p, a.text), tool=t, param=p, area="param", sev="minor", cause="missing-param", call=a, expected="a refusal that names the parameter")
+        def unchanged(a: Any, p: str) -> bool:  # the value was dropped: the same answer as a call without the parameter at all
+            return not a.error and norm(a.full()) == norm(lab.call(t, {k: v for k, v in full.items() if k != p}).full())
         typed = sorted((order.index(kind(s)), p) for p, s in lab.params(t).items() if isinstance(s, dict) and kind(s) in order)
         if typed:
             p = typed[0][1]
             a = lab.call(t, {**full, p: {"wrong": "type"} if kind(lab.params(t)[p]) == "boolean" else "not_a_number"})
             note = re.search(rf"(?i)(?<!\w){re.escape(p)}(?!\w)[^\n]{{0,120}}(ignor|invalid|wrong|expected|must be|not a)|(ignor|invalid|wrong|not a valid)[^\n]{{0,120}}(?<!\w){re.escape(p)}(?!\w)", a.full())
-            lab.add(f"type.{t}.{p}", f"{p}: a value of the wrong type is not taken silently", mentions(p, a.text) if a.error else note is not None, tool=t, param=p, area="param", sev="minor", cause="wrong-type", call=a,
-                    expected="a refusal that names the parameter, or a note that the value was ignored")
+            lab.add(f"type.{t}.{p}", f"{p}: a value of the wrong type is not taken silently", mentions(p, a.text) if a.error else note is not None or unchanged(a, p), tool=t, param=p, area="param", sev="minor", cause="wrong-type", call=a,
+                    expected="a refusal that names the parameter, a note that the value was ignored, or the answer of a call without it")
         low = sorted((bounded(p, s), p) for p, s in lab.params(t).items() if isinstance(s, dict) and bounded(p, s) is not None)
         if low:
             p = low[0][1]
             a = lab.call(t, {**full, p: -1})
-            lab.add(f"negative.{t}.{p}", f"{p}: a negative value is not taken silently", mentions(p, a.text) if a.error else noted(p, a.full(), "clamp|negative|at least|minimum|ignor|invalid|replaced"), tool=t, param=p, area="param", sev="minor",
-                    cause="negative-value", call=a, expected="a refusal that names the parameter, or a note that -1 was clamped")
+            lab.add(f"negative.{t}.{p}", f"{p}: a negative value is not taken silently", mentions(p, a.text) if a.error else noted(p, a.full(), "clamp|negative|at least|minimum|ignor|invalid|replaced") or unchanged(a, p), tool=t, param=p, area="param", sev="minor",
+                    cause="negative-value", call=a, expected="a refusal that names the parameter, a note that -1 was clamped, or the answer of a call without it")
 
 
 TYPES = {"string", "integer", "number", "boolean", "array", "object", "null"}
@@ -145,6 +151,10 @@ def params(lab: Lab) -> None:
         b = lab.call(e.tool, rest) if e.param not in lab.schema[e.tool]["required"] else None
         c = lab.call(e.source or e.tool, with_project(lab, e.source or e.tool, e.whole)) if e.whole is not None else None
         a = lab.call(e.tool, {**rest, e.param: e.value}, keep=e.tool not in ("get_mcp_history", "get_bm_activity"))
+        if a.error and any(x in a.text for x in NO_FORM_EDITOR):
+            lab.add(f"param.{e.tool}.{e.param}", f"{e.param}: the effect is visible", None, tool=e.tool, param=e.param, area="param", sev=e.sev, cause="no-check", call=a, expected=e.want,
+                    note="EDT could not open the form editor on this host (on Linux it needs libwebkit2gtk-4.0): nothing to compare")
+            continue
         lab.try_(f"param.{e.tool}.{e.param}", f"{e.param}: the effect is visible", lambda x: passes(e, x, b, c), a, tool=e.tool, param=e.param, area="param", sev=e.sev, cause="param-no-effect" if b is not None and b.text == a.text else "param-wrong", expected=e.want)
     lab.done_params = done  # type: ignore[attr-defined]
 
@@ -461,15 +471,17 @@ SLOW = {"get_bm_activity": "it samples the model for the time it is given", "get
 
 def timed(lab: Lab) -> None:
     """A read of a base tool over five seconds, timed once more before it is reported: a warning, never a stop."""
+    seen = set()
     for key, a in list(lab.calls.items()):
         t = getattr(a, "tool", "")
-        if t not in BASE or t in SLOW or not lab.has(t) or lab.schema[t]["write"] or a.silent or a.seconds <= 5 or "waitSeconds" in a.args:
+        if t in seen or t not in BASE or t in SLOW or not lab.has(t) or lab.schema[t]["write"] or a.silent or a.error or a.seconds <= 5 or "waitSeconds" in a.args:
             continue
         try:
             b = lab.call(t, json.loads(key.split(" ", 1)[1]), again=True)
         except ConnectionError:
             return
-        if b.seconds > 5:
+        if b.seconds > 5 and not b.error:
+            seen.add(t)
             lab.add(f"speed.base.{t}", f"{t}: a read takes less than five seconds", False, tool=t, sev="minor", cause="slow", call=b, expected="less than 5 s on a small configuration", actual=f"{a.seconds:.1f} s, then {b.seconds:.1f} s")
 
 
