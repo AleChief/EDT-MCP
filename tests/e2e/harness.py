@@ -548,6 +548,19 @@ def dirty_calc_address():
     return address
 
 
+# Set by CI when the runner lacks a native library EDT's form editor loads (#1668). A form render refused there
+# for want of the editor page says nothing about the tool, so the test is skipped with that reason.
+FORM_EDITOR_LIBS_MISSING = os.environ.get("EDT_MCP_FORM_EDITOR_LIBS_MISSING", "")
+_FORM_RENDER_TOOLS = frozenset({"get_form_screenshot", "get_form_layout_snapshot"})
+_FORM_EDITOR_UNAVAILABLE = ("WYSIWYG page is not available", "WYSIWYG viewer is not available")
+
+
+def _skip_without_form_editor(tool, result):
+    if (FORM_EDITOR_LIBS_MISSING and tool in _FORM_RENDER_TOOLS and result.is_error
+            and any(s in result.error_text() for s in _FORM_EDITOR_UNAVAILABLE)):
+        raise E2ESkip("the form editor cannot open on this host: %s is missing (#1668)" % FORM_EDITOR_LIBS_MISSING)
+
+
 def requires_live_infobase(reason=""):
     """Gate an ATTENDED live-infobase test. Raises E2ESkip unless EDT_MCP_LIVE_INFOBASE
     is set, so the test is skipped (not failed) in a normal headless run. Call this as
@@ -1023,6 +1036,7 @@ def call(tool, arguments):
                 return result
             _record_outcome(tool, arguments, result.is_error, result.structured)
             _validate_tool_output(tool, result)
+            _skip_without_form_editor(tool, result)
             return result
         attempt += 1
         time.sleep(min(2 * attempt, 10))
