@@ -151,7 +151,7 @@ def params(lab: Lab) -> None:
         b = lab.call(e.tool, rest) if e.param not in lab.schema[e.tool]["required"] else None
         c = lab.call(e.source or e.tool, with_project(lab, e.source or e.tool, e.whole)) if e.whole is not None else None
         a = lab.call(e.tool, {**rest, e.param: e.value}, keep=e.tool not in ("get_mcp_history", "get_bm_activity"))
-        if a.error and any(x in a.text for x in NO_FORM_EDITOR):
+        if any(x in a.text for x in NO_FORM_EDITOR):  # the snapshot tool says it with success: false, not isError
             lab.add(f"param.{e.tool}.{e.param}", f"{e.param}: the effect is visible", None, tool=e.tool, param=e.param, area="param", sev=e.sev, cause="no-check", call=a, expected=e.want,
                     note="EDT could not open the form editor on this host (on Linux it needs libwebkit2gtk-4.0): nothing to compare")
             continue
@@ -474,7 +474,7 @@ def timed(lab: Lab) -> None:
     seen = set()
     for key, a in list(lab.calls.items()):
         t = getattr(a, "tool", "")
-        if t in seen or t not in BASE or t in SLOW or not lab.has(t) or lab.schema[t]["write"] or a.silent or a.error or a.seconds <= 5 or "waitSeconds" in a.args:
+        if t in seen or t not in BASE or t in SLOW or not lab.has(t) or lab.schema[t]["write"] or a.silent or a.error or a.seconds <= 5 or "waitSeconds" in a.args or any(x in a.text for x in NO_FORM_EDITOR):
             continue
         try:
             b = lab.call(t, json.loads(key.split(" ", 1)[1]), again=True)
