@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from . import bsltext, model as m
@@ -67,8 +68,25 @@ def mentions(p: str, text: str) -> bool:
     return re.search(rf"(?<![\w]){re.escape(p)}(?![\w])", text) is not None
 
 
+# A word in the name of an integer parameter that says it cannot be negative; by rank: the first one in the name wins.
+BOUNDED = ("limit", "offset", "top", "depth", "count", "max")
+
+
+def bounded(p: str, s: dict[str, Any]) -> int | None:
+    """The rank of an integer parameter with a lower bound: by its name, then by a declared minimum of 0 or more."""
+    if kind(s) != "integer" or "-1" in str(s.get("description")):  # -1 documented as "no limit"
+        return None
+    rank = next((i for i, w in enumerate(BOUNDED) if w in p.lower()), None)
+    return len(BOUNDED) if rank is None and isinstance(s.get("minimum"), (int, float)) and s["minimum"] >= 0 else rank
+
+
+def noted(p: str, text: str, words: str) -> bool:
+    """The answer says something about the parameter: its name and one of the words on the same line."""
+    return re.search(rf"(?i)(?<!\w){re.escape(p)}(?!\w)[^\n]{{0,120}}({words})|({words})[^\n]{{0,120}}(?<!\w){re.escape(p)}(?!\w)", text) is not None
+
+
 def required(lab: Lab) -> None:
-    """A read call without a required parameter, or with a value of the wrong type, is refused by the parameter's name."""
+    """A read call without a required parameter, a value of the wrong type or a negative count is refused by the parameter's name."""
     order = ("integer", "number", "boolean")
     for t, args in BASE.items():
         if not lab.has(t) or lab.schema[t]["write"] or not isinstance(lab.params(t), dict):
@@ -86,6 +104,12 @@ def required(lab: Lab) -> None:
             note = re.search(rf"(?i)(?<!\w){re.escape(p)}(?!\w)[^\n]{{0,120}}(ignor|invalid|wrong|expected|must be|not a)|(ignor|invalid|wrong|not a valid)[^\n]{{0,120}}(?<!\w){re.escape(p)}(?!\w)", a.full())
             lab.add(f"type.{t}.{p}", f"{p}: a value of the wrong type is not taken silently", mentions(p, a.text) if a.error else note is not None, tool=t, param=p, area="param", sev="minor", cause="wrong-type", call=a,
                     expected="a refusal that names the parameter, or a note that the value was ignored")
+        low = sorted((bounded(p, s), p) for p, s in lab.params(t).items() if isinstance(s, dict) and bounded(p, s) is not None)
+        if low:
+            p = low[0][1]
+            a = lab.call(t, {**full, p: -1})
+            lab.add(f"negative.{t}.{p}", f"{p}: a negative value is not taken silently", mentions(p, a.text) if a.error else noted(p, a.full(), "clamp|negative|at least|minimum|ignor|invalid|replaced"), tool=t, param=p, area="param", sev="minor",
+                    cause="negative-value", call=a, expected="a refusal that names the parameter, or a note that -1 was clamped")
 
 
 TYPES = {"string", "integer", "number", "boolean", "array", "object", "null"}
@@ -138,6 +162,10 @@ def uncovered(lab: Lab) -> None:
             lab.add(f"tool.{t}.unchecked", "No check", None, tool=t, area="tool", sev="minor", cause="no-check", expected=why)
 
 
+# A line of a guide that promises the default for a value it does not know.
+FALLBACK = re.compile(r"(?i)(unrecogni[sz]ed|unknown|invalid|any other)[^.\n]{0,60}(default|falls? back)")
+
+
 def negative(lab: Lab) -> None:
     """Typos: an unknown parameter, a wrong enum value, an unknown project, a name that does not exist."""
     dummy = {"string": "Probe", "integer": 1, "boolean": True, "array": [], "object": {}, "number": 1}
@@ -158,18 +186,26 @@ def negative(lab: Lab) -> None:
         a = lab.call(t, {**full, "typo_param": 1})
         lab.add(f"extra.{t}", "An unknown parameter is reported", None if a.image else "typo_param" in a.full(), note="the answer is just an image, it has no text" if a.image else "", tool=t, area="param", sev="minor", cause="extra-param", call=a, expected="a warning or a refusal with the parameter name")
         for p, s in props.items():
-            if s.get("enum") and p != "responseFormat":  # the guide promises the default format for it
+            if s.get("enum") and p == "responseFormat" and lab.has("get_tool_guide"):
+                guide = lab.call("get_tool_guide", {"toolName": t}).text
+                kept = any(FALLBACK.search(x) for x in guide.splitlines() if p in x)
+                a = lab.call(t, {**full, p: "no_such_value"})
+                lab.add(f"typo.{t}.{p}", f"{p}: a wrong value is reported", not a.error and "no_such_value" in a.full() and set(norm(b.text).splitlines()) <= set(norm(a.text).splitlines()) if kept else a.error and "no_such_value" in a.text,
+                        tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="the default format and a note that the value is not recognised: the guide promises the fallback" if kept else "a refusal with the list of allowed values")
+            elif s.get("enum"):
                 a = lab.call(t, {**full, p: "no_such_value"})
                 lab.add(f"typo.{t}.{p}", f"{p}: a wrong value is reported", a.error or "no_such_value" in a.full(), tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="a refusal with the list of allowed values")
             if p == "moduleType" and "fqn" in args:
                 a = lab.call(t, {**full, p: "NoSuchKind"})
                 lab.add(f"typo.{t}.{p}", f"{p}: a wrong module type is reported", a.error, tool=t, param=p, area="param", sev="minor", cause="bad-value", call=a, expected="a refusal with the list of types")
-        if "projectName" in props and t not in ("get_check_description", "get_event_log"):  # the guide: no project is needed with checkId and logDir
+        if "projectName" in props and t != "get_check_description":  # the guide: no project is needed with checkId
             a = lab.call(t, {**full, "projectName": "NoSuchProject"})
-            lab.add(f"project.{t}", "An unknown project is refused", a.error and "NoSuchProject" in a.text, tool=t, param="projectName", area="param", sev="major", cause="bad-project" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that names the project")
-        name = next((p for p in ("fqn", "objectFqn", "subsystemFqn", "symbol", "methodName") if p in args), None)
+            over = t == "get_event_log"  # the guide: logDir overrides the project, so a note is enough
+            lab.add(f"project.{t}", "An unknown project is refused", "NoSuchProject" in a.full() if over else a.error and "NoSuchProject" in a.text, tool=t, param="projectName", area="param", sev="major", cause="bad-project" if "success: false" not in a.text else "not-flagged", call=a,
+                    expected="a refusal or a note that names the project: logDir takes precedence, but a typo in the project goes unnoticed" if over else "a refusal that names the project")
+        name = next((p for p in ("fqn", "objectFqn", "subsystemFqn", "symbol", "methodName", "path", "logDir") if p in args), None)
         if name:
-            wrong = {"fqn": re.sub(r"[^.]+$", "NoSuchName", args.get("fqn", "")), "objectFqn": "Catalog.NoSuchName", "subsystemFqn": "Subsystem.NoSuchName", "symbol": "Catalog.NoSuchName", "methodName": "NoSuchName"}[name]
+            wrong = {"fqn": re.sub(r"[^.]+$", "NoSuchName", args.get("fqn", "")), "objectFqn": "Catalog.NoSuchName", "subsystemFqn": "Subsystem.NoSuchName", "symbol": "Catalog.NoSuchName", "methodName": "NoSuchName"}.get(name) or re.sub(r"[^/]+$", "NoSuchName", args[name])
             a = lab.call(t, {**full, name: wrong})
             lab.add(f"unknown.{t}.{name}", f"{name}: a name that does not exist is refused", a.error and "NoSuchName" in a.text, tool=t, param=name, area="param", sev="major", cause="unknown-name" if "success: false" not in a.text else "not-flagged", call=a, expected="a refusal that quotes the name")
     a = lab.call("list_modules", {**NO, "moduleType": "ObjectModule", "metadataType": "documents"})
@@ -322,11 +358,12 @@ def queries(lab: Lab) -> None:
             "dot_fields": "ВЫБРАТЬ Д.Контрагент.ОсновнойДоговор.Сумма ИЗ Документ.ЗаказПокупателя КАК Д ГДЕ Д.Проведен", "journal": "ВЫБРАТЬ Ж.Ссылка, Ж.Сумма ИЗ ЖурналДокументов.ЖурналПродаж КАК Ж", "common_attribute": "ВЫБРАТЬ К.Филиал ИЗ Справочник.Контрагенты КАК К",
             "predefined": "ВЫБРАТЬ ЗНАЧЕНИЕ(Справочник.Контрагенты.РозничныйПокупатель)", "english": "SELECT K.Ref FROM Catalog.Контрагенты AS K WHERE K.DeletionMark", "constants": "ВЫБРАТЬ К.ОсновнойСклад ИЗ Константы КАК К", "criterion": "ВЫБРАТЬ П.Ссылка ИЗ КритерийОтбора.ПоКонтрагенту(&К) КАК П"}
     bad = {"no_field": ("ВЫБРАТЬ К.НетТакого ИЗ Справочник.Контрагенты КАК К", "НетТакого"), "no_table": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Нет КАК К", "Справочник.Нет"), "unfinished": ("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Контрагенты КАК К ГДЕ", ""), "no_value": ("ВЫБРАТЬ ЗНАЧЕНИЕ(Перечисление.ВидыЦен.Нет)", ""),
-           "common_attribute_unused": ("ВЫБРАТЬ К.Филиал ИЗ Справочник.Склады КАК К", "Филиал"), "no_grouping": ("ВЫБРАТЬ К.Ссылка, СУММА(К.ОсновнойДоговор.Сумма) ИЗ Справочник.Контрагенты КАК К", "")}
+           "common_attribute_unused": ("ВЫБРАТЬ К.Филиал ИЗ Справочник.Склады КАК К", "Филиал"), "no_grouping": ("ВЫБРАТЬ К.Ссылка, СУММА(К.ОсновнойДоговор.Сумма) ИЗ Справочник.Контрагенты КАК К", ""),
+           "not_a_query": ("НетТакого", "")}
     # the keys are parts of check ids; these are the labels for titles
     shown = {"fields_filter": "fields and filter", "tabular_section": "tabular section", "balances": "balances", "slice_last": "slice of the last", "accounting": "accounting", "temp_table": "temporary table",
              "dot_fields": "fields through a dot", "journal": "journal", "common_attribute": "common attribute", "predefined": "predefined item", "english": "English keywords", "constants": "constants", "criterion": "filter criterion",
-             "no_field": "no such field", "no_table": "no such table", "unfinished": "unfinished text", "no_value": "no such value", "common_attribute_unused": "the common attribute is not used here", "no_grouping": "no grouping"}
+             "no_field": "no such field", "no_table": "no such table", "unfinished": "unfinished text", "no_value": "no such value", "common_attribute_unused": "the common attribute is not used here", "no_grouping": "no grouping", "not_a_query": "a word, not a query"}
     for k, q in good.items():
         a = lab.call("validate_query", {**NO, "queryText": q}, keep=True)
         lab.add(f"query.good.{k}", f"A valid query is accepted: {shown[k]}", a.d.get("valid") is True and not a.d.get("issues"), tool="validate_query", param="queryText", cause="query-verdict", call=a, expected="valid: true without issues")
@@ -382,6 +419,13 @@ def contract(lab: Lab) -> None:
         lab.add(f"contract.crash.{t}", "The user does not see internal Java errors", False, tool=t, area="contract", cause="raw-exception", call=a, expected="a clear reason for the refusal")
     for t, args, a in {t: (t, x, a) for t, x, a in lab.garbled}.values():
         lab.add(f"contract.text.{t}", "The text of the answer is not garbled", False, tool=t, area="contract", cause="broken-text", call=a, expected="no U+FFFD and no Cyrillic read in a wrong encoding (Ð/Ñ or Р/С followed by a symbol)")
+    for t, args, a in {t: (t, x, a) for t, x, a in lab.cut}.values():
+        lab.add(f"contract.json.{t}", "A JSON answer is whole", False, tool=t, area="contract", cause="broken-json", call=a, expected="the text that opens with { or [ parses as JSON")
+    for t, a in marked_short(lab).items():
+        lab.add(f"incomplete.{t}", "A complete answer is not marked incomplete", None, tool=t, area="answer", sev="minor", cause="false-incomplete", call=a, expected="no truncated or hasMore mark: the list is shorter than the limit",
+                note="A question, not a failure: if something really is left out, the answer should say what.")
+    timed(lab)
+    named_tools(lab)
     misfit = {t: a for t, _, a in lab.misfit}
     for t, s in lab.schema.items():  # written on failure only: a pass here would hide that the tool has no check of its own
         bad, a = schema_faults(s.get("input")), misfit.get(t)
@@ -389,3 +433,74 @@ def contract(lab: Lab) -> None:
             bad.append("structuredContent lacks " + ", ".join(k for k in s["output"]["required"] if k not in a.d) + ", which the outputSchema requires")
         if bad:
             lab.add(f"tool.{t}.schema", "The schema in tools/list is valid and the answer follows its outputSchema", False, tool=t, area="tool", cause="bad-schema", call=a, expected="required names are properties, types are JSON Schema types, enums are non-empty and distinct; the top-level required keys of the outputSchema are in structuredContent", actual="; ".join(bad))
+
+
+MORE = re.compile(r"(?i)^(truncated|has_?more|is_?partial|incomplete)$")
+
+
+def marked_short(lab: Lab) -> dict[str, Any]:
+    """JSON answers with a non-empty list shorter than the limit sent (or the declared default) that still say there is more."""
+    out: dict[str, Any] = {}
+    for a in list(lab.calls.values()):
+        t = getattr(a, "tool", "")
+        p = next((p for p in ("limit", "maxResults", "top") if lab.has(t, p)), None)
+        if a.error or not isinstance(a.data, dict) or p is None:
+            continue
+        s = lab.params(t)[p]
+        cap = a.args.get(p, s.get("default") or next((int(x) for x in re.findall(r"(?i)default:? (\d+)", str(s.get("description")))), None))
+        items = max((v for v in a.data.values() if isinstance(v, list)), key=len, default=[])
+        if isinstance(cap, int) and 0 < len(items) < cap and (any(v is True and MORE.search(k) for k, v in a.data.items()) or re.search(r"(?i)first \d+ shown", a.text)):
+            out.setdefault(t, a)
+    return out
+
+
+# Reads that are slow by their nature: they are not timed.
+SLOW = {"get_bm_activity": "it samples the model for the time it is given", "get_tech_log": "it collects and indexes the technological log", "manage_tech_log": "it builds the log configuration from the platform catalog",
+        "semantic_index": "indexing runs in the background", "get_profiling_results": "it reads the recorded measurements"}
+
+
+def timed(lab: Lab) -> None:
+    """A read of a base tool over five seconds, timed once more before it is reported: a warning, never a stop."""
+    for key, a in list(lab.calls.items()):
+        t = getattr(a, "tool", "")
+        if t not in BASE or t in SLOW or not lab.has(t) or lab.schema[t]["write"] or a.silent or a.seconds <= 5 or "waitSeconds" in a.args:
+            continue
+        try:
+            b = lab.call(t, json.loads(key.split(" ", 1)[1]), again=True)
+        except ConnectionError:
+            return
+        if b.seconds > 5:
+            lab.add(f"speed.base.{t}", f"{t}: a read takes less than five seconds", False, tool=t, sev="minor", cause="slow", call=b, expected="less than 5 s on a small configuration", actual=f"{a.seconds:.1f} s, then {b.seconds:.1f} s")
+
+
+def names_in(o: Any) -> set[str]:
+    """Keys and enum values at any depth of a schema or an answer."""
+    if isinstance(o, list):
+        return {n for v in o for n in names_in(v)}
+    if not isinstance(o, dict):
+        return set()
+    return set(o) | {str(x) for x in o.get("enum") or [] if isinstance(o.get("enum"), list)} | {n for v in o.values() for n in names_in(v)}
+
+
+def named_tools(lab: Lab) -> None:
+    """A description or a guide names a tool that does not exist: some_tool( or `some_tool`, not a tool and not a field of any answer."""
+    known = set(lab.schema) | names_in([s["input"] for s in lab.schema.values()]) | names_in([s["output"] for s in lab.schema.values()]) | names_in([a.data for a in lab.calls.values()])
+    guides = {a.args.get("toolName"): a.text for a in lab.calls.values() if getattr(a, "tool", "") == "get_tool_guide" and not a.error}
+    for t, s in lab.schema.items():
+        text = " ".join([s["description"], *(str(v.get("description") or "") for v in s["params"].values() if isinstance(v, dict)), guides.get(t, "")])
+        gone = sorted({x or y for x, y in re.findall(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)[`(]|(?<![\w.`])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\(", text)} - known)
+        if gone:
+            lab.add(f"names.{t}", "The description names only tools that exist", None, tool=t, area="tool", sev="minor", cause="unknown-tool-named", expected="every some_tool( and `some_tool` is a tool or a field of an answer", actual=", ".join(gone),
+                    note="A question: the name is neither a tool nor a field of any answer seen in the scan.")
+
+
+def cpu_after(lab: Lab, cpu: Any, pause: float = 10) -> None:
+    """After the scan, with no calls, EDT does not keep a core busy (#1667: threads left spinning by a form render)."""
+    first = cpu()
+    if first is None:
+        lab.add("server.cpu", "EDT is idle after the scan", None, area="tool", cause="server-busy", table="Workspace", expected="less than half a core busy", note="EDT CPU time is read from /proc: Linux only")
+        return
+    time.sleep(pause)
+    used = cpu() - first
+    lab.add("server.cpu", "EDT is idle after the scan", used / pause <= 0.5, area="tool", cause="server-busy", table="Workspace", expected=f"less than half a core busy in {pause:g} s without calls",
+            actual=f"{used / pause:.2f} of a core: {used:.1f} s of CPU in {pause:g} s")

@@ -35,6 +35,18 @@ FRAME = re.compile(r"(?:^|\n|\\n)[ \t]*(?:\\t)?at (?:[a-z_$][\w$]*\.)+(?:[\w$]+\
 GARBLED = re.compile("\ufffd|[\u00d0\u00d1][\u0080-\u00bf]|[РС][ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—™љ›њќћџ]")
 
 
+def cut_json(a: Answer) -> bool:
+    """The text opens a JSON document that does not parse: an answer cut off midway. Text after a whole document is allowed."""
+    t = a.text.strip()
+    if not re.match(r"[{\[]\s*([\"{\[\]}\d-]|true|false|null)", t):
+        return False
+    try:
+        json.JSONDecoder().raw_decode(t)
+    except ValueError:
+        return True
+    return False
+
+
 def leaks(a: Answer) -> bool:
     return bool(FRAME.search(a.full()) or a.error and (CRASH.search(a.text) or EXCEPTION.search(a.full())))
 
@@ -65,6 +77,7 @@ class Lab:
         self.silent: list[tuple[str, dict, Answer]] = []
         self.garbled: list[tuple[str, dict, Answer]] = []
         self.misfit: list[tuple[str, dict, Answer]] = []  # structuredContent without a key the outputSchema requires
+        self.cut: list[tuple[str, dict, Answer]] = []  # a JSON text that does not parse
 
     def has(self, tool: str, param: str | None = None) -> bool:
         return tool in self.schema and (param is None or param in self.params(tool))
@@ -102,6 +115,8 @@ class Lab:
                 self.crashes.append((tool, sent, a))
             if GARBLED.search(a.full()):
                 self.garbled.append((tool, sent, a))
+            if cut_json(a):
+                self.cut.append((tool, sent, a))
             need = (self.schema.get(tool) or {}).get("output", {}).get("required") or []
             if not a.error and isinstance(a.data, dict) and isinstance(need, list) and [k for k in need if k not in a.data]:
                 self.misfit.append((tool, sent, a))

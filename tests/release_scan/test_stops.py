@@ -708,7 +708,7 @@ class Readiness(unittest.TestCase):
             edt.errors.return_value = []
             lab = Lab(Fake(lambda tool, args: said("OK")), [])
             with mock.patch.object(edits.Project, "ready", side_effect=[True, True, False]), mock.patch.object(scan, "run_step"), \
-                    mock.patch.object(scan.checks, "contract"), mock.patch.object(scan.checks, "uncovered"), mock.patch.object(scan.time, "sleep"):
+                    mock.patch.object(scan.checks, "contract"), mock.patch.object(scan.checks, "uncovered"), mock.patch.object(scan.checks, "cpu_after"), mock.patch.object(scan.time, "sleep"):
                 got = scan.scan_body(lab, edt, Path(d), None, None, "1.0.0", True, time.monotonic())
         self.assertTrue(report.cut_short(got))
         self.assertTrue(scan.gaps_of(got, None))

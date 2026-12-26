@@ -27,6 +27,7 @@ ECLIPSE_SHA512 = "e498da6b1203409a9902760d29d6d91f37fa0fa2622cb3b75af517c21ab8de
 # The same components that the project CI installs.
 CHANNELS = {"29": "2027.1", "28": "2026.2", "27": "2026.1"}
 IUS = ",".join(f"com._1c.g5.v8.dt.{x}" for x in ("feature.feature.group", "platform.support_v8.5.1.feature.feature.group", "profiling.feature.feature.group", "bsl.extension", "extension.feature.group", "bp.scheme.feature.feature.group")) + ",com.e1c.v8codestyle.feature.feature.group"
+IUS += ",org.slf4j.impl.log4j12"  # EDT's process manager puts it on the classpath of the form render worker
 
 
 def repos(channel: str) -> list[str]:

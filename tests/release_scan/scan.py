@@ -144,6 +144,7 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
         lab.add("server.hung", "EDT responds to calls", False, area="tool", sev="crit", cause="server-down", table="Workspace", expected="an answer to one of two calls in a row", actual=str(e))
     except ConnectionError:
         pass
+    checks.cpu_after(lab, edt.cpu)
     checks.contract(lab)
     checks.uncovered(lab)
     bad = sorted(x for x in set(edt.errors()) if "Infobase connection" not in x)  # there is no 1C server, as intended

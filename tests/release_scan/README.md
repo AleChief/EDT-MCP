@@ -12,6 +12,14 @@ with a baseline: the `master` commit a pull request is merged onto, or a publish
 - the server does not start, stops answering, or crashes;
 - a broken tool schema or outputSchema key, garbled text, a stack trace, a read answering differently the second time,
   a missing required parameter or a value of the wrong type that is not refused by the parameter's name.
+- a negative limit, offset or depth taken silently, without a refusal or a note that it was clamped;
+- an unknown log path, a project ignored next to `logDir`, a text that is not a query called valid;
+- an unknown `responseFormat` taken silently: refused, or the default and a note where the guide promises the fallback;
+- an answer that opens as JSON and does not parse (cut off midway);
+- a JSON list shorter than the limit marked truncated or `hasMore` (a question, not a failure);
+- a read of a base tool over five seconds, timed twice (a warning, never a problem);
+- a description or a guide that names a tool that does not exist (a question);
+- EDT busy for more than half a core in ten seconds without calls after the scan (Linux only).
 
 Answers that only got longer or reworded are not problems. They are listed in the report for a person to read.
 

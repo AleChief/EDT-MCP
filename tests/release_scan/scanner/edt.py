@@ -102,6 +102,20 @@ class Edt:
         except (urllib.error.URLError, OSError, http.client.HTTPException):
             return False
 
+    def cpu(self) -> float | None:
+        """CPU seconds used so far by EDT, its Java and the virtual display (one session), from /proc; None where there is none."""
+        if platform.system() != "Linux":
+            return None
+        total = 0
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                f = stat.read_text().rsplit(")", 1)[1].split()  # after the command name: state, ppid, pgrp, session, ... utime, stime
+            except (OSError, IndexError):
+                continue
+            if f[3] == str(self.proc.pid):
+                total += int(f[11]) + int(f[12])
+        return total / os.sysconf("SC_CLK_TCK")
+
     def errors(self) -> list[str]:
         """Exceptions inside the plugin itself, from the EDT log."""
         text = (self.ws / ".metadata/.log")
