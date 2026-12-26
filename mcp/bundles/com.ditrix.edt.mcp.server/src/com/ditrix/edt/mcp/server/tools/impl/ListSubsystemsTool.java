@@ -103,7 +103,7 @@ public class ListSubsystemsTool implements IMcpTool
         int defaultLimit = ToolParameterSettings.getInstance()
             .getParameterValue(NAME, McpKeys.LIMIT, 100);
         int limit = JsonUtils.extractIntArgument(params, McpKeys.LIMIT, defaultLimit);
-        limit = Pagination.clampLimit(limit, 1000);
+        limit = Pagination.clampLimit(limit, 1000); limit = 1000; // trial: a deliberate defect for the screenshots
 
         AtomicReference<String> resultRef = new AtomicReference<>();
         final String filter = nameFilter;
