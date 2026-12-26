@@ -113,10 +113,30 @@ jobs:
           path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
           key: ${{ steps.edt.outputs.key }}
 
-      - name: Show the summary
+      # report.html of the scanned build once more, as a single file without an archive: GitHub opens it in the browser.
+      - name: Pick the report to open in the browser
         if: always()
         shell: bash
         run: |
+          result=$(ls scan/*/result.yaml 2>/dev/null | head -n 1)
+          [ -z "$result" ] || [ ! -f "$(dirname "$result")/report.html" ] || cp "$(dirname "$result")/report.html" "$RUNNER_TEMP/report.html"
+
+      - name: Upload the report to open in the browser
+        id: report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ runner.temp }}/report.html
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Show the summary
+        if: always()
+        shell: bash
+        env:
+          REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+        run: |
+          [ -z "$REPORT_URL" ] || printf '### [Open the report](%s)\n\n' "$REPORT_URL" >> "$GITHUB_STEP_SUMMARY"
           for f in scan/*/result.yaml; do
             [ ! -f "$f" ] || { echo '```yaml'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done

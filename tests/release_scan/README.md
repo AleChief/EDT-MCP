@@ -32,8 +32,10 @@ A pull request may remove a parameter on purpose, and the result simply shows it
   empty to scan the latest release against the one before it.
 
 The `release-scan` artifact holds `result.yaml`, `report.html`, `report.json`, `summary.txt` and the log. It is
-uploaded whatever the result; if the scanner itself crashed, only the log may be there. The step summary shows
-`result.yaml`.
+uploaded whatever the result; if the scanner itself crashed, only the log may be there. `report.html` is also uploaded
+on its own, without an archive, so that GitHub opens it in the browser: the step summary starts with the link
+*Open the report* (it needs a GitHub sign-in, no rights in the project) and then shows `result.yaml`. A large report
+may show an empty page for the first seconds while it loads.
 
 EDT comes from the public update site `edt.1c.ru`, with no account. The 1C platform is not installed, so the scan does
 not cover tools that need it.

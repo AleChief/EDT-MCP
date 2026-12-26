@@ -20,6 +20,12 @@ The skills in [.claude/skills/](.claude/skills/) are plain Markdown. Read the on
 
 Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+If you change a tool, a parameter or an answer, the release scan in *E2E 2026.2* compares the build with `master`
+(`release-scan` artifact, a link to the report in the step summary). To run it locally, build the plugin and call
+`python tests/release_scan/scan.py --edt <EDT folder> --site <build> --baseline-site <master build> --baseline-name master`.
+With exit code 1 fix what the summary names; the other codes are explained in
+[the scan's README](tests/release_scan/README.md#exit-codes).
+
 ## Review guidelines
 
 Read [SECURITY.md](SECURITY.md) and [docs/threat-model.md](docs/threat-model.md).
