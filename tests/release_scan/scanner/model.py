@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import struct
-import zlib
 from typing import Any, NamedTuple
 
 
@@ -98,7 +96,7 @@ class Obj:
     """A configuration object: the dump XML and the expected answers are built from it."""
 
     def __init__(self, kind: str, name: str, syn: str = "", **kw: Any):
-        self.kind, self.name, self.syn = kind, name, syn or name
+        self.kind, self.name, self.syn, self.en = kind, name, syn or name, ""
         self.attrs: list[tuple] = kw.get("attrs", [])       # (name, synonym, types)
         self.dims: list[tuple] = kw.get("dims", [])
         self.res: list[tuple] = kw.get("res", [])
@@ -158,7 +156,9 @@ M_ORDERS = '''// Рассчитывает сумму строки заказа �
 	Данные.Вставить("Дата", 1);
 	Данные.Вставить("Сумма", 2);
 	ОбщегоНазначения.ПередатьДанные(Данные);
+	Сложный.EnglishName(Данные);
 	// FIXME: повторная отправка
+	Получатели = Новый Запрос("ВЫБРАТЬ К.Ссылка ИЗ Справочник.Контрагенты КАК К");
 КонецПроцедуры
 '''
 
@@ -184,6 +184,7 @@ M_COMMON = '''// Округляет сумму до копеек.
 Процедура ПриЗаписиСправочника(Источник, Отказ) Экспорт
 	Позиция = СтрНайти(Источник.Наименование, "маркер");
 КонецПроцедуры
+// TODO: вынести точность округления в настройку
 '''
 
 M_PRICES = '''#Область ПрограммныйИнтерфейс
@@ -430,13 +431,9 @@ def subscription(name: str, sources: list[str], event: str, handler: str) -> Obj
     return Obj("EventSubscription", name, props=typ(sources, "Source") + f"<Event>{event}</Event><Handler>CommonModule.{handler}</Handler>")
 
 
-def _png(side: int = 2) -> bytes:
-    raw = b"".join(b"\0" + bytes([200, 30, 30]) * side for _ in range(side))
-    chunk = lambda tag, body: struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))  # noqa: E731
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-
-
-PNG = _png()
+# A 2x2 picture of one colour, (200, 30, 30). Literal bytes: a file packed here would depend on the zlib of the machine.
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x02\x00\x00\x00\xfd\xd4\x9as"
+       b"\x00\x00\x00\x10IDATx^c8!'\x07D\x0c\x10\n\x00\x1f&\x04\x11\x8eu\x18\xf8\x00\x00\x00\x00IEND\xaeB`\x82")
 PICTURE = HEAD + '<ExtPicture xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.17">\n<Picture><xr:Abs>Picture.png</xr:Abs><xr:LoadTransparent>false</xr:LoadTransparent></Picture>\n</ExtPicture>\n'
 XDTO = ('<package xmlns="http://v8.1c.ru/8.1/xdto" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="http://example.org/exchange" targetNamespace="http://example.org/exchange">\n'
         '\t<valueType name="ВидДокумента" base="xs:string"><enumeration>Заказ</enumeration><enumeration>Счет</enumeration></valueType>\n'
@@ -473,13 +470,14 @@ OBJECTS: list[Obj] = [
         forms={"ФормаДокумента": FORM_DOC, "ФормаСписка": FORM_LIST},
         props="<Posting>Allow</Posting>" + items("BasedOn", ["Catalog.Договоры"]) + items("RegisterRecords", ["AccumulationRegister.ТоварыНаСкладах", "AccountingRegister.Хозрасчетный"])
               + "<DefaultObjectForm>Document.ЗаказПокупателя.Form.ФормаДокумента</DefaultObjectForm><DefaultListForm>Document.ЗаказПокупателя.Form.ФормаСписка</DefaultListForm>",
-        modules={"Ext/ObjectModule.bsl": "Процедура ОбработкаПроведения(Отказ, РежимПроведения)\n\tРаботаСЗаказами.ОбработатьЗаказ(ЭтотОбъект, Отказ);\n\tДвижения.ТоварыНаСкладах.Записать();\nКонецПроцедуры\n",
+        modules={"Ext/ObjectModule.bsl": "Процедура ОбработкаПроведения(Отказ, РежимПроведения)\n\tРаботаСЗаказами.ОбработатьЗаказ(ЭтотОбъект, Отказ);\n\tДвижения.ТоварыНаСкладах.Записать();\n\tОстатки = Новый Запрос(\"ВЫБРАТЬ С.Ссылка ИЗ Справочник.Склады КАК С\");\nКонецПроцедуры\n",
                  "Ext/ManagerModule.bsl": "", "Forms/ФормаДокумента/Ext/Form/Module.bsl": M_FORM, "Forms/ФормаСписка/Ext/Form/Module.bsl": ""}),
     Obj("Document", "Оплата", "Оплата", attrs=[("Сумма", "Сумма", NUM)]),
     Obj("Enum", "ВидыЦен", "Виды цен", values=[("Оптовая", "Оптовая цена"), ("Розничная", "Розничная цена")], modules={"Ext/ManagerModule.bsl": ""}),
     Obj("Report", "АнализПродаж", "Анализ продаж", attrs=[("Период", "Период", "xs:dateTime")], templates=["ОсновнаяСхема"], forms={"ФормаОтчета": simple_form("Отчета")},
         props="<MainDataCompositionSchema>Report.АнализПродаж.Template.ОсновнаяСхема</MainDataCompositionSchema>", modules={"Ext/ObjectModule.bsl": ""}),
-    Obj("Report", "СписокДолгов", "Список долгов", attrs=[("Дата", "Дата", "xs:dateTime")]),
+    Obj("Report", "СписокДолгов", "Учёт долгов", attrs=[("Дата", "Дата", "xs:dateTime")], templates=["ОсновнаяСхема"],
+        props="<MainDataCompositionSchema>Report.СписокДолгов.Template.ОсновнаяСхема</MainDataCompositionSchema>"),
     Obj("DataProcessor", "ЗагрузкаЦен", "Загрузка цен", attrs=[("ИмяФайла", "Имя файла", STR)], forms={"Форма": simple_form("Загрузки")}, modules={"Ext/ObjectModule.bsl": "", "Ext/ManagerModule.bsl": ""}),
     Obj("InformationRegister", "ЦеныНоменклатуры", "Цены номенклатуры", dims=[("Номенклатура", "Номенклатура", ref("Catalog", "Номенклатура")), ("ВидЦены", "Вид цены", ref("Enum", "ВидыЦен"))],
         res=[("Цена", "Цена", NUM)], attrs=[("Комментарий", "Комментарий", STR)], modules={"Ext/RecordSetModule.bsl": ""},
@@ -525,7 +523,7 @@ OBJECTS: list[Obj] = [
     Obj("XDTOPackage", "ФорматОбмена", "Формат обмена", props="<Namespace>http://example.org/exchange</Namespace>", extra={"Ext/Package.bin": XDTO}),
     Obj("SessionParameter", "ТекущийПользователь", "Текущий пользователь", types=[ref("Catalog", "Контрагенты")]),
     Obj("ScheduledJob", "ЗагрузкаКурсов", "Загрузка курсов", props="<MethodName>CommonModule.ОбщегоНазначения.ОкруглитьСумму</MethodName><Description>Загрузка</Description><Key/><Use>true</Use><Predefined>true</Predefined>"),
-    Obj("Role", "Менеджер", "Менеджер", extra={"Ext/Rights.xml": HEAD + '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.17"><setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault><independentRightsOfChildObjects>false</independentRightsOfChildObjects><object><name>Document.ЗаказПокупателя</name><right><name>Read</name><value>true</value><restrictionByCondition><condition>ГДЕ Срочный</condition></restrictionByCondition></right><right><name>Delete</name><value>false</value></right></object></Rights>\n'}),
+    Obj("Role", "Менеджер", "Менеджер", extra={"Ext/Rights.xml": HEAD + '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.17"><setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault><independentRightsOfChildObjects>false</independentRightsOfChildObjects><object><name>Document.ЗаказПокупателя</name><right><name>Read</name><value>true</value><restrictionByCondition><condition>ГДЕ Срочный</condition></restrictionByCondition></right><right><name>Delete</name><value>false</value></right></object><object><name>Catalog.Контрагенты</name><right><name>Read</name><value>true</value></right></object></Rights>\n'}),
     Obj("FunctionalOption", "ВестиСклады", "Вести склады", props="<Location>Constant.ОсновнойСклад</Location><PrivilegedGetMode>true</PrivilegedGetMode><Content><xr:Object>Catalog.Склады</xr:Object></Content>"),
     Obj("FunctionalOptionsParameter", "ОрганизацияФО", "Организация", props="<Use><xr:Item xsi:type=\"xr:MDObjectRef\">Catalog.Контрагенты</xr:Item></Use>"),
     subscription("ПередЗаписьюЗаказа", ["cfg:DocumentObject.ЗаказПокупателя"], "BeforeWrite", "РаботаСЗаказами.ПередЗаписьюЗаказа"),
@@ -548,9 +546,12 @@ OBJECTS: list[Obj] = [
     Obj("Bot", "Помощник", "Помощник", modules={"Ext/Module.bsl": ""}, props="<Predefined>true</Predefined>"),
     Obj("IntegrationService", "Шина", "Шина", modules={"Ext/Module.bsl": ""}, props="<ExternalIntegrationServiceAddress>http://example.org/bus</ExternalIntegrationServiceAddress>",
         kids=child("IntegrationServiceChannel", "Входящие", "is", "<ExternalIntegrationServiceChannelName>in</ExternalIntegrationServiceChannelName><MessageDirection>Receive</MessageDirection>")),
-    Obj("Language", "Русский", "Русский", props="<LanguageCode>ru</LanguageCode>"),
+    Obj("Language", "Русский", "Русский", props="<LanguageCode>ru</LanguageCode>"), Obj("Language", "English", "English", props="<LanguageCode>en</LanguageCode>"),
 ]
 BY_NAME = {(o.kind, o.name): o for o in OBJECTS}
+EN = " (en)"  # the synonym in the second language: the Russian one with this mark, for every object and subsystem of the main configuration
+for _o in OBJECTS:
+    _o.en = _o.syn + EN
 
 # Subsystems: (name, synonym, content, nested)
 SUBSYSTEMS: list[tuple] = [
@@ -583,6 +584,13 @@ SCHEMA_XML = HEAD + '''<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-co
 	<parameter><name>Период</name><valueType><v8:Type>xs:dateTime</v8:Type></valueType></parameter>
 </DataCompositionSchema>
 '''
+# The schema of the second report: its lines share with the first one only the tags of the format.
+SCHEMA_DEBTS = HEAD + '''<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-composition-system/schema" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<dataSource><name>ИсточникДанных1</name><dataSourceType>Local</dataSourceType></dataSource>
+	<dataSet xsi:type="DataSetQuery"><name>Долги</name><field xsi:type="DataSetFieldField"><dataPath>Должник</dataPath><field>Должник</field></field><dataSource>ИсточникДанных1</dataSource><query>ВЫБРАТЬ Д.Ссылка КАК Должник ИЗ Справочник.Контрагенты КАК Д</query></dataSet>
+</DataCompositionSchema>
+'''
+SCHEMAS = {"АнализПродаж": SCHEMA_XML, "СписокДолгов": SCHEMA_DEBTS}
 
 
 def object_xml(o: Obj) -> str:
@@ -598,7 +606,7 @@ def object_xml(o: Obj) -> str:
     kids += "".join(child("Command", n, seed, "<Group>FormNavigationPanelGoTo</Group>") for n in o.commands)
     types = typ(o.types) if o.types else ""
     props = "".join(f"<{k}>{v}</{k}>" for k, v in DEFAULTS.get(o.kind, {}).items() if f"<{k}>" not in o.props)
-    return (HEAD + f'<MetaDataObject {NS}>\n<{o.kind} uuid="{uuid(seed)}"><Properties><Name>{o.name}</Name>{loc("Synonym", o.syn)}<Comment/>{types}{o.props}{props}</Properties>'
+    return (HEAD + f'<MetaDataObject {NS}>\n<{o.kind} uuid="{uuid(seed)}"><Properties><Name>{o.name}</Name>{loc("Synonym", o.syn, o.en)}<Comment/>{types}{o.props}{props}</Properties>'
             + (f"<ChildObjects>{kids}</ChildObjects>" if kids or o.kind in ("Catalog", "Document") else "") + f"</{o.kind}>\n</MetaDataObject>\n")
 
 
@@ -619,7 +627,7 @@ def object_files(o: Obj) -> dict[str, str | bytes]:
     for name in o.templates:
         out[f"{o.path}/Templates/{name}.xml"] = HEAD + f'<MetaDataObject {NS}>\n<Template uuid="{uuid(o.path + name)}"><Properties><Name>{name}</Name>{loc("Synonym", name)}<TemplateType>{"DataCompositionSchema" if o.kind == "Report" else "SpreadsheetDocument"}</TemplateType></Properties></Template>\n</MetaDataObject>\n'
         if o.kind == "Report":
-            out[f"{o.path}/Templates/{name}/Ext/Template.xml"] = SCHEMA_XML
+            out[f"{o.path}/Templates/{name}/Ext/Template.xml"] = SCHEMAS[o.name]
     out |= {f"{o.path}/{rel}": text for rel, text in o.extra.items()}
     return out
 
@@ -628,7 +636,7 @@ def subsystem_files(tree: list[tuple], base: str = "Subsystems") -> dict[str, st
     out: dict[str, str] = {}
     for name, syn, content, kids in tree:
         nested = "".join(f"<Subsystem>{k[0]}</Subsystem>" for k in kids)
-        out[f"{base}/{name}.xml"] = (HEAD + f'<MetaDataObject {NS}>\n<Subsystem uuid="{uuid(base + name)}"><Properties><Name>{name}</Name>{loc("Synonym", syn)}<Comment/><IncludeHelpInContents>true</IncludeHelpInContents>'
+        out[f"{base}/{name}.xml"] = (HEAD + f'<MetaDataObject {NS}>\n<Subsystem uuid="{uuid(base + name)}"><Properties><Name>{name}</Name>{loc("Synonym", syn, syn + EN)}<Comment/><IncludeHelpInContents>true</IncludeHelpInContents>'
                                      f'<IncludeInCommandInterface>true</IncludeInCommandInterface><UseOneCommand>false</UseOneCommand><Explanation/><Picture/>{items("Content", content)}</Properties>'
                                      f"<ChildObjects>{nested}</ChildObjects></Subsystem>\n</MetaDataObject>\n")
         out |= subsystem_files(kids, f"{base}/{name}/Subsystems")

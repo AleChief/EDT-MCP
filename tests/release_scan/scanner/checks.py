@@ -6,7 +6,8 @@ import re
 from typing import Any
 
 from . import bsltext, model as m
-from .effects import BASE, CALL_LINES, CALLS, COMMON, DEMO, EFFECTS, EXT, FORM, ORDER, ORDERS, PRICES, SCHEMA, col, passes, rows
+from .effects import BASE, EFFECTS, passes
+from .expect import CALL_LINES, CALLS, COMMON, DEMO, EXT, FORM, ORDER, ORDERS, PRICES, SCHEMA, col, rows
 from .lab import Lab
 from .names import of_dump
 from .report import enum, kind

@@ -23,5 +23,5 @@ def run(lab: Lab) -> None:
 
 
 # Here the value equals the default one: the check is that the call does not break.
-OK = {("list_common_pictures", "limit"), ("validate_xdto_package", "limit"), ("get_form_layout_snapshot", "refresh"), ("get_method_call_hierarchy", "exactTotal"), ("get_bm_activity", "maxFrames"), ("list_configurations", "type"), ("list_breakpoints", "projectName"), ("search_in_dcs", "objectFqns"),
-      ("get_problem_summary", "top"), ("get_markers", "objectFqns"), ("edt_dialog", "action"), ("find_references", "scope"), ("validate_query", "dcsMode")}
+OK = {("list_common_pictures", "limit"), ("validate_xdto_package", "limit"), ("get_form_layout_snapshot", "refresh"), ("get_method_call_hierarchy", "exactTotal"), ("get_bm_activity", "maxFrames"), ("list_configurations", "type"), ("list_breakpoints", "projectName"),
+      ("get_problem_summary", "top"), ("edt_dialog", "action"), ("find_references", "scope"), ("validate_query", "dcsMode")}

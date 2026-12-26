@@ -878,74 +878,98 @@ def md(text: str) -> Answer:
     return Answer({"result": {"content": [{"type": "text", "text": text}], "isError": False}})
 
 
+def data(d: dict) -> Answer:
+    return Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": d}})
+
+
+def table(records: list) -> str:
+    """A Markdown table of these records."""
+    return "".join("| " + " | ".join(r) + " |\n" for r in [list(records[0]), ["---"] * len(records[0])] + [[str(v) for v in r.values()] for r in records])
+
+
 def effect(tool: str, param: str):
     from scanner.effects import EFFECTS
     return next(e for e in EFFECTS if (e.tool, e.param) == (tool, param))
 
 
-class Effects(unittest.TestCase):
-    """Parameter checks read data: rows, addresses and numbers, not the wording around them."""
+def run(tool: str, param: str, a: Answer, b: Answer, c: Answer = None) -> bool:
+    """A row as the scan runs it: an answer the row cannot read is a failed check."""
+    from scanner.effects import passes
+    try:
+        return passes(effect(tool, param), a, b, c)
+    except Exception:
+        return False
 
-    MODULES = "| fqn | moduleType |\n| --- | --- |\n" + "".join(f"| CommonModule.M{i} | Module |\n" for i in range(5))
+
+class Effects(unittest.TestCase):
+    """Parameter checks compare the whole parsed answer with the one the fixture gives: the answer built from the
+    fixture passes, an answer that differs in a row, a record or a number does not."""
 
     def test_the_count_is_read_whatever_the_words_around_it(self) -> None:
-        from scanner.effects import n
+        from scanner.expect import n
         self.assertEqual(n(md("## Lines 2026\n\n| a |\n| 7 |\n\nSeen so far: 12 of them")), 12)
         self.assertEqual(n(md("**Found:** 0 markers")), 0)
         with self.assertRaises(ValueError):
             n(md("## Nothing 5\n\n```\nline 3\n```"))
 
-    def test_a_row_repeated_or_replaced_is_not_one_of_the_rows(self) -> None:
-        e = effect("list_modules", "limit")
-        b = md("Total: 5\n\n" + self.MODULES)
-        top = self.MODULES.splitlines()
-        self.assertTrue(e.test(md("Total: 5, shown 3\n\n" + "\n".join(top[:2] + top[4:1:-1])), b))
-        self.assertFalse(e.test(md("Total: 5, shown 3\n\n" + "\n".join(top[:4] + top[3:4])), b))
-        self.assertFalse(e.test(md("Total: 5, shown 3\n\n" + "\n".join(top[:4] + ["| CommonModule.Other | Module |"])), b))
-        self.assertFalse(e.test(md("Total: 3\n\n" + "\n".join(top[:5])), b))
+    def test_a_page_is_the_first_rows_of_the_whole_list_and_its_counters(self) -> None:
+        from scanner.expect import MODULE_ROWS as rows
+        b = md(f"**Total:** {len(rows)}\n\n" + table(rows))
+        page = lambda rs, said=f"**Total:** {len(rows)} (showing 3 of {len(rows)})": md(said + "\n\n" + table(rs))
+        self.assertTrue(run("list_modules", "limit", page(rows[:3]), b))
+        self.assertFalse(run("list_modules", "limit", page(rows[:2] + rows[1:2]), b), "a repeated row")
+        self.assertFalse(run("list_modules", "limit", page(rows[:2] + [{"fqn": "CommonModule.Other", "moduleType": "Module"}]), b), "an invented row")
+        self.assertFalse(run("list_modules", "limit", page(rows[1:4]), b), "rows from the second one")
+        self.assertFalse(run("list_modules", "limit", page(rows[:3], "**Total:** 3"), b), "the page counted as the whole list")
+        self.assertFalse(run("list_modules", "limit", page(rows[:3]), md("**Total:** 9\n\n" + table(rows[:9]))), "a whole list that is not the fixture's")
 
-    def test_references_from_code_are_told_from_those_of_metadata_by_their_rows(self) -> None:
-        e = effect("find_references", "scope")
-        meta = "# References\n\n- Configuration - Common modules - commonModules\n"
+    def test_references_of_metadata_are_told_from_those_of_code_by_their_rows(self) -> None:
+        from scanner.expect import CALLS, PRICES
+        head = lambda k: f"# References to {PRICES}\n\n**Total references found:** {k}\n\n"
+        meta = "- Configuration - Common modules - commonModules\n"
         apart = "\n### Covered by a type set\n\n- EventSubscription.S - source DefinedType.T - event OnWrite\n"
-        b = md(meta + "\n### In code\n\n- CommonModule.Run Module [Line 2; Line 6]\n" + apart)
-        self.assertTrue(e.test(md(meta + apart), b))
-        self.assertFalse(e.test(b, b))
-        self.assertFalse(e.test(md("# References\n" + apart), b))
+        b = md(head(3) + meta + f"\n### BSL code\n\n- {CALLS} Module [Line 2; Line 6]\n" + apart)
+        self.assertTrue(run("find_references", "scope", md(head(1) + meta + apart), b))
+        self.assertFalse(run("find_references", "scope", b, b))
+        self.assertFalse(run("find_references", "scope", md(head(0) + apart), b), "no reference at all")
+        self.assertFalse(run("find_references", "scope", md(head(3) + meta + apart), b), "the total of the whole answer")
+        self.assertFalse(run("find_references", "scope", md(head(1) + meta), b), "the list that is not references is lost")
 
-    def test_a_page_total_is_not_read_from_statistics_the_whole_answer_shares(self) -> None:
-        e = effect("get_tech_log", "limit")
-        head = "Files: 1; events read: 5; events indexed: 5.\n\n"
-        table = "| occurrenceId | Event |\n| --- | --- |\n" + "".join(f"| id{i} | CALL{i} |\n" for i in range(5))
-        top = table.splitlines()
-        b = md(head + "Occurrences: 5\n\n" + table)
-        self.assertTrue(e.test(md(head + "Occurrences: 5 (1-2 of 5)\n\n" + "\n".join(top[:4])), b))
-        self.assertFalse(e.test(md(head + "Occurrences: 2 (1-2 of 2)\n\n" + "\n".join(top[:4])), b))
+    def test_a_page_of_events_keeps_the_total_and_the_ids_of_the_whole_log(self) -> None:
+        from scanner.expect import tj_rows
+        events = [{"occurrenceId": "%024x" % i, **r} for i, (r, _) in enumerate(tj_rows())]
+        k = len(events)
+        head = f"Files: 1; events read: {k}; events indexed: {k}; rejected: 0; incomplete-tail: 0.\n\nTime span: {min(s for _, s in tj_rows())} → {max(r['End time'] for r in events)}.\n\n"
+        b = md(head + f"Occurrences: {k}\n\n" + table(events))
+        page = lambda said, rs: md(head + said + "\n\n" + table(rs))
+        self.assertTrue(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", events[:2]), b))
+        self.assertFalse(run("get_tech_log", "limit", page("Occurrences: 2 (showing 1-2 of 2)", events[:2]), b), "the page counted as the whole log")
+        self.assertFalse(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", [{**events[0], "occurrenceId": "f" * 24}, events[1]]), b), "an id the whole answer does not give")
+        self.assertFalse(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", [{**events[0], "User": "Other"}, events[1]]), b), "a changed cell")
 
     def test_an_answer_with_an_error_passes_no_parameter_check(self) -> None:
-        from scanner.effects import passes
-        e = effect("go_to_definition", "includeSource")
-        b = md("---\nqualifiedName: Цены.Курс\n---\n```bsl\nФункция Курс()\n```")
-        self.assertTrue(passes(e, md("---\nqualifiedName: Цены.Курс\n---\n"), b))
-        self.assertFalse(passes(e, Answer({"result": {"content": [{"type": "text", "text": "Object not found"}], "isError": True}}), b))
-        self.assertFalse(passes(e, md(""), b), "an empty answer has no definition")
-        refresh = effect("get_form_layout_snapshot", "refresh")
-        self.assertTrue(passes(refresh, Answer({"result": {"content": [{"type": "text", "text": "busy"}], "isError": True}}), b), "here a refusal is allowed")
+        from scanner import expect as x, model as m
+        keys, src = x.method_parts(m.M_PRICES, "Курс")
+        head = {"projectName": x.DEMO, "fqn": x.PRICES, "moduleType": "Module", **{k: v for k, v in keys.items() if k != "declarationLine"}, "totalLines": len(x.lines_of(m.M_PRICES)), "qualifiedName": "Цены.Курс"}
+        front = "---\n" + "".join(f"{k}: {v}\n" for k, v in head.items()) + "---\n"
+        b = md(front + "```bsl\n" + "\n".join(src) + "\n```")
+        refused = Answer({"result": {"content": [{"type": "text", "text": "Object not found"}], "isError": True}})
+        self.assertTrue(run("go_to_definition", "includeSource", md(front), b))
+        self.assertFalse(run("go_to_definition", "includeSource", md(front + "```bsl\n" + src[0] + "\n```"), b), "a part of the source is still shown")
+        self.assertFalse(run("go_to_definition", "includeSource", refused, b))
+        self.assertFalse(run("go_to_definition", "includeSource", md(""), b), "an empty answer has no definition")
+        self.assertTrue(run("get_form_layout_snapshot", "refresh", refused, b), "here a refusal is allowed")
 
-    def test_a_page_of_repeated_or_invented_rows_fails(self) -> None:
-        from scanner.effects import passes
-        names = [f"N{i}" for i in range(8)]
-        table = lambda xs: "| Type | Name |\n| --- | --- |\n" + "".join(f"| Catalog | {x} |\n" for x in xs)
-        whole = md("Total: 8\n\n" + table(names))
-        limit, offset = effect("get_metadata_objects", "limit"), effect("get_metadata_objects", "offset")
-        self.assertTrue(passes(limit, md("Total: 8 (offset=3)\n\n" + table(names[:3])), whole))
-        self.assertFalse(passes(limit, md("Total: 8 (offset=3)\n\n" + table(names[:1] * 3)), whole))
-        self.assertTrue(passes(offset, md("Total: 8\n\n" + table(names[3:6])), md(table(names[:3])), whole))
-        self.assertFalse(passes(offset, md("Total: 8\n\n" + table(["X1", "X2", "X3"])), md(table(names[:3])), whole))
-        events = effect("get_event_log", "limit")
-        full = Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": {"events": [{"n": i} for i in range(5)], "returned": 5, "matched": 5}}})
-        empty = Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": {"events": [], "returned": 2, "matched": 5}}})
-        self.assertFalse(passes(events, empty, full), "counters alone are not the records")
+    def test_a_page_of_records_is_the_records_not_the_counters(self) -> None:
+        from scanner.expect import log_records
+        whole = log_records()
+        log = lambda events, **over: data({"success": True, "events": events, "returned": len(events), "matched": len(whole), "offset": 0, "limit": 100, "scanned": len(whole), "truncated": False,
+                                           "newestEventIso": max(r["date"] for r in whole), "resolvedLogDir": "C:/ws/Demo/scan/ev/1Cv8Log", **over})
+        self.assertTrue(run("get_event_log", "limit", log(whole[:2], limit=2), log(whole)))
+        self.assertFalse(run("get_event_log", "limit", log(whole[:1] * 2, limit=2), log(whole)), "a record repeated")
+        self.assertFalse(run("get_event_log", "limit", log(whole[1:3], limit=2), log(whole)), "records from the second one")
+        self.assertFalse(run("get_event_log", "limit", log([], limit=2, returned=2), log(whole)), "counters alone are not the records")
+        self.assertFalse(run("get_event_log", "limit", log(whole[:2], limit=2), log(whole[::-1])), "a whole log that is not the fixture's")
 
     def test_an_empty_success_passes_no_parameter_check_through_the_scan_itself(self) -> None:
         class Server:
@@ -959,109 +983,107 @@ class Effects(unittest.TestCase):
         checks.params(lab)
         self.assertEqual(next(c for c in lab.checks if c["id"] == "param.get_bm_activity.maxFrames")["status"], "fail")
 
-    def test_a_longer_or_shorter_answer_without_the_content_is_not_enough(self) -> None:
-        from scanner.effects import passes
-        data = lambda d: Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": d}})
-        stats = effect("get_mcp_history", "includeStats")
-        self.assertTrue(passes(stats, data({"records": [], "matched": 1, "stats": {"summary": {"totalCalls": 1}, "rows": [{"tool": "t", "calls": 1}]}}), data({"records": []})))
-        self.assertFalse(passes(stats, data({"records": [{"tool": "t", "note": "x" * 500}]}), data({"records": []})), "longer, but no summary")
-        docs = effect("get_content_assist", "extendedDocumentation")
-        plain = data({"proposals": [{"displayString": "Курс(Валюта)"}]})
-        self.assertTrue(passes(docs, data({"proposals": [{"displayString": "Курс(Валюта)", "documentation": "d"}]}), plain))
-        self.assertFalse(passes(docs, data({"proposals": [{"displayString": "Курс(Валюта)"}, {"displayString": "Другое()"}]}), plain), "longer, but no descriptions")
-        import base64
+    def test_added_content_is_checked_not_the_length_of_the_answer(self) -> None:
+        from scanner.expect import PRICE_ASSIST
+        plain, ps = data(PRICE_ASSIST), PRICE_ASSIST["proposals"]
+        shown = lambda proposals: data({**PRICE_ASSIST, "proposals": proposals})
+        described = [{**p, "documentation": "Returns the rate of a currency."} if "(" in p["displayString"] else p for p in ps]
+        self.assertTrue(run("get_content_assist", "extendedDocumentation", shown(described), plain))
+        self.assertFalse(run("get_content_assist", "extendedDocumentation", shown(ps + [{"displayString": "Другое()"}]), plain), "longer, but no descriptions")
+        self.assertFalse(run("get_content_assist", "extendedDocumentation", shown(described[:1] + described), plain), "a repeated proposal")
+        self.assertFalse(run("get_content_assist", "extendedDocumentation", shown([{**p, "displayString": "Х" + p["displayString"]} for p in described]), plain), "a changed proposal")
+        rec = lambda tool, at: {"timestampMs": at, "method": "tools/call", "tool": tool, "durationMs": 4, "status": "ok", "interrupted": False, "requestChars": 10, "responseChars": 40}
+        hist = lambda record, k, **more: data({"success": True, "recording": True, "bufferSize": 500, "limit": 1, "totalRecorded": k, "matched": k, "returned": 1, "records": [record], **more})
+        row = lambda tool, calls, k: {"tool": tool, "calls": calls, "sharePercent": calls * 100.0 / k, "totalDurationMs": 4 * calls, "avgDurationMs": 4, "requestChars": 10 * calls, "requestWords": calls, "responseChars": 40 * calls,
+                                      "responseWords": calls, "approxTokens": 10 * calls, "approxTokensDisplay": f"~{10 * calls}", "contextWeight": 50 * calls, "errorCount": 0}
+        stats = lambda rows, k: {"rows": rows, "top3": rows[:3], "summary": {"totalCalls": k, "totalOutputChars": 40 * k, "approxTotalTokens": 10 * k, "approxTotalTokensDisplay": f"~{10 * k}", "totalErrors": 0}}
+        b, ok = hist(rec("a", 1), 2), stats([row("a", 2, 3), row("b", 1, 3)], 3)
+        self.assertTrue(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=ok), b))
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3), b), "a counter grew, no stats")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=stats([row("b", 1, 1)], 1)), b), "stats of the page only")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "summary": {**ok["summary"], "totalCalls": 5}}), b), "a summary that is not the sum of the rows")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "rows": ok["rows"][::-1]}), b), "rows out of the order of weight")
+
+    def test_a_cut_or_damaged_png_is_not_a_picture(self) -> None:
         import struct
         import zlib
-        from scanner import model as m
-        pic = effect("export_common_picture", "variant")
-        sel = lambda b64: data({"variants": [{"name": "Picture.png"}], "selected": {"name": "Picture.png", "pngBase64": b64}})
-        self.assertTrue(passes(pic, sel(base64.b64encode(m._png(3)).decode()), data({"variants": [{"name": "Picture.png"}]})), "another encoding of a picture")
+        from scanner import expect as x, model as m
         chunk = lambda tag, body: struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+        again = m.PNG[:8] + b"".join(chunk(tag, zlib.compress(zlib.decompress(body), 0) if tag == b"IDAT" else body) for tag, body in x.chunks(m.PNG))
+        self.assertTrue(x.png_ok(m.PNG) and x.png_ok(again) and again != m.PNG)
+        self.assertEqual(x.pixels(again), x.pixels(m.PNG), "another encoding of the same picture")
         short = m.PNG[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0")) + chunk(b"IEND", b"")
-        for bad in (m.PNG[:8] + b"x", m.PNG[:-4], m.PNG[:-2] + b"\0\0", short):
-            self.assertFalse(passes(pic, sel(base64.b64encode(bad).decode()), data({"variants": [{"name": "Picture.png"}]})), "a cut or damaged PNG")
-        self.assertFalse(passes(pic, sel(""), data({"variants": [{"name": "Picture.png"}]})), "a selected variant with no bytes")
-        self.assertFalse(passes(pic, sel("not base64!"), data({"variants": [{"name": "Picture.png"}]})), "bytes that do not decode")
-        bm = effect("get_bm_activity", "maxFrames")
-        self.assertTrue(passes(bm, data({"verdict": "idle", "uiThread": {"topFrames": ["a"]}}), data({"verdict": "idle"})))
-        self.assertFalse(passes(bm, data({"verdict": "idle", "uiThread": {"topFrames": ["a", "b", "c"]}}), data({"verdict": "idle", "uiThread": {"topFrames": ["a", "b", "c", "d"]}})), "shorter, but three frames")
+        for bad in (m.PNG[:8] + b"x", m.PNG[:-4], m.PNG[:-2] + b"\0\0", short, b""):
+            self.assertFalse(x.png_ok(bad), "a cut or damaged PNG")
 
-    def test_negatives_named_in_review_fail(self) -> None:
-        from scanner.effects import passes
-        top = effect("get_problem_summary", "top")
+    def test_frames_are_counted_in_every_stack(self) -> None:
+        act = lambda frames: data({"success": True, "verdict": "idle", "verdictReason": "nothing runs", "advice": "none", "sampleMs": 0, "transactions": [], "waitingServiceOperations": [], "blockedOnGate": [], "startingProjects": [],
+                                   "gate": {"state": "free", "activeTransactions": 0, "serviceOperationRunning": False, "waitingServiceOperations": 0, "uninterruptableOperations": 0},
+                                   "uiThread": {"name": "main", "id": 1, "state": "RUNNABLE", "topFrames": frames}})
+        b = act(["a.b", "c.d", "e.f", "g.h"])
+        self.assertTrue(run("get_bm_activity", "maxFrames", act(["a.b"]), b))
+        self.assertFalse(run("get_bm_activity", "maxFrames", act(["a.b", "c.d", "e.f"]), b), "shorter, but three frames")
+        self.assertFalse(run("get_bm_activity", "maxFrames", act("a.b"), b), "stack frames as a string")
+        self.assertFalse(run("get_bm_activity", "maxFrames", act([]), b), "no frame where the stack is deep")
+        self.assertFalse(run("get_bm_activity", "maxFrames", data({"verdict": "idle", "uiThread": {"topFrames": ["a.b"]}}), b), "not the whole answer")
+
+    def test_a_summary_is_the_top_of_the_whole_one(self) -> None:
         head = "| Check code | Severity | Count | Fix registered | Modules |\n| --- | --- | --- | --- | --- |\n"
         g = [f"| `c{i}` | MINOR | {9 - i} |  | 1 |\n" for i in range(3)]
-        b = md("**Total:** 24 problems in 3 groups\n\n" + head + "".join(g))
-        self.assertTrue(passes(top, md("**Total:** 24 problems in 3 groups (showing top 2)\n\n" + head + g[0] + g[1] + "| *(1 other groups)* |  | 7 |  |  |\n"), b))
-        self.assertFalse(passes(top, b, b), "three named groups reused unchanged for top=2")
-        ctx = effect("search_in_dcs", "contextLines")
-        full = "**Line 4:**\n```xml\n2: <a>\n3: <b>\n4: ВЫБРАТЬ Т.Ссылка\n5: <c>\n```\n\n"
-        self.assertTrue(passes(ctx, md("**Line 4:**\n```xml\n4: ВЫБРАТЬ Т.Ссылка\n```\n"), md(full)))
-        self.assertFalse(passes(ctx, md(full.rstrip("\n")), md(full)), "the whole context, only shortened outside the block")
-        guide = effect("get_tool_guide", "mode")
-        whole = md("# modify_metadata\n\n## Parameters\n\nlong text " * 20 + "\n## Guide\n\n## Setting the data type\n")
-        sections = "## Sections\n\n| Section | Anchor |\n| --- | --- |\n"
-        self.assertTrue(passes(guide, md("# modify_metadata\n\n" + sections + "| Parameters | #parameters |\n| Guide | #guide |\n| Setting the data type | #setting-the-data-type |\n"), whole))
-        self.assertFalse(passes(guide, md("# modify_metadata\n\n" + sections), whole), "a contents table with no rows")
-        core = md("# modify_metadata\n\n## Parameters\n\nlong text " * 20 + "\n| Topic | Fetch with |\n| --- | --- |\n| Guide | section=#guide |\n| Setting the data type | section=#setting-the-data-type |\n")
-        self.assertTrue(passes(guide, md("# modify_metadata\n\n" + sections + "| Parameters | #parameters |\n| Guide | #guide |\n| Setting the data type | #setting-the-data-type |\n"), core), "topics the default answer lists only in its table")
-        stats = effect("get_mcp_history", "includeStats")
-        data = lambda d: Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": d}})
-        ok = {"summary": {"totalCalls": 3}, "rows": [{"tool": "a", "calls": 2}, {"tool": "b", "calls": 1}]}
-        self.assertTrue(passes(stats, data({"matched": 3, "stats": ok}), data({"matched": 3})))
-        self.assertFalse(passes(stats, data({"matched": 9, "stats": {"summary": {"totalCalls": 1}, "rows": [{"tool": "a", "calls": 1}]}}), data({"matched": 9})), "stats of the page only")
-        self.assertFalse(passes(stats, data({"matched": 10, "records": [{"tool": "a"}]}), data({"matched": 9})), "a counter grew, no stats")
-        self.assertFalse(passes(stats, data({"matched": 9, "stats": {"summary": {"totalCalls": 5}, "rows": ok["rows"]}}), data({"matched": 9})), "rows that do not add up")
+        b = md("**Total:** 24 problems in 3 groups (showing top 25)\n\n" + head + "".join(g))
+        top = lambda rows: md("**Total:** 24 problems in 3 groups (showing top 2)\n\n" + head + rows)
+        self.assertTrue(run("get_problem_summary", "top", top(g[0] + g[1] + "| *(1 other groups)* |  | 7 |  |  |\n"), b))
+        self.assertFalse(run("get_problem_summary", "top", b, b), "three named groups reused unchanged for top=2")
+        self.assertFalse(run("get_problem_summary", "top", top(g[1] + g[2] + "| *(1 other groups)* |  | 9 |  |  |\n"), b), "the bottom two groups")
+        self.assertFalse(run("get_problem_summary", "top", top(g[0] + g[1] + "| *(1 other groups)* |  | 3 |  |  |\n"), b), "the folded row does not hold the rest")
+        topics = "| Topic | Fetch with |\n| --- | --- |\n| Schedule | section=#schedule |\n| Rights | section=#rights |\n"
+        core = "# modify_metadata\n\nSets properties.\n\n## Parameters\n| Parameter | Required | Type | Description |\n| --- | --- | --- | --- |\n| fqn | yes | string | the node |\n\n"
+        whole = md(core + "## Guide\n\nlong text\n\n## Setting the data type\n\nmore text\n\n" + topics)
+        contents = lambda rows: md(core + "## Sections\n\n| Section | Anchor |\n| --- | --- |\n" + rows)
+        own = "| Parameters | #parameters |\n| Guide | #guide |\n| Setting the data type | #setting-the-data-type |\n"
+        self.assertTrue(run("get_tool_guide", "mode", contents(own + "| Schedule | #schedule |\n| Rights | #rights |\n"), whole))
+        self.assertFalse(run("get_tool_guide", "mode", contents(""), whole), "a contents table with no rows")
+        self.assertFalse(run("get_tool_guide", "mode", contents(own + "| Schedule | #schedule |\n"), whole), "a topic left out")
+        self.assertFalse(run("get_tool_guide", "mode", contents(own + "| Schedule | #x |\n| Rights | #rights |\n"), whole), "an anchor that is not the topic's")
+        self.assertFalse(run("get_tool_guide", "mode", contents("| Parameters | #missing |\n" * 5), whole), "one section five times with a wrong anchor")
 
-    def test_negatives_of_the_second_review_fail(self) -> None:
-        from scanner.effects import passes
-        data = lambda d: Answer({"result": {"content": [{"type": "text", "text": "OK - "}], "structuredContent": d}})
-        ok = lambda tool, param, a, b: self.assertTrue(passes(effect(tool, param), a, b), f"{tool}.{param}")
-        no = lambda tool, param, a, b, why: self.assertFalse(passes(effect(tool, param), a, b), why)
-        full = "**Line 4:**\n```xml\n3: <b>\n4: ВЫБРАТЬ Т.Ссылка\n5: <c>\n```\n"
-        ok("search_in_dcs", "contextLines", md("## Search Results for \"Т.Ссылка\"\n```xml\n4: ВЫБРАТЬ Т.Ссылка\n```\n"), md(full))
-        no("search_in_dcs", "contextLines", md("## Search Results for \"Т.Ссылка\"\n```xml\n3: <b>\n```\n"), md(full), "a neighbour instead of the match")
-        head = "| Check code | Severity | Count | Fix registered | Modules |\n| --- | --- | --- | --- | --- |\n"
-        g = [f"| `c{i}` | MINOR | {9 - i} |  | 1 |\n" for i in range(3)]
-        b = md("**Total:** 24 problems in 3 groups\n\n" + head + "".join(g))
-        no("get_problem_summary", "top", md("**Total:** 24 problems in 3 groups\n\n" + head + g[1] + g[2] + "| *(1 other groups)* |  | 9 |  |  |\n"), b, "the bottom two groups")
-        plain = data({"proposals": [{"displayString": "Курс(Валюта)"}, {"displayString": "Пересчитать()"}]})
-        doc = lambda *ps: data({"proposals": [{"displayString": p, "documentation": "d"} for p in ps]})
-        ok("get_content_assist", "extendedDocumentation", doc("Курс(Валюта)", "Пересчитать()"), plain)
-        no("get_content_assist", "extendedDocumentation", doc("Курс()", "Пересчитать()"), plain, "a changed signature")
-        no("get_content_assist", "extendedDocumentation", doc("Курс(Валюта)", "Курс(Валюта)", "Пересчитать()"), plain, "a repeated proposal")
-        summary = "## Controlled property mismatches\n\n**Mismatches:** 0 · **Unavailable:** 0 · **Adopted objects scanned:** 1\n\n| Object | Property | Controlled | Base | Status |\n| --- | --- | --- | --- | --- |\n"
-        ok("get_metadata_details", "controlledMismatches", md(summary + "| Configuration | modalityUseMode | Checked: DontUse | DontUse | MATCH |\n"), md("## Configuration\n"))
-        no("get_metadata_details", "controlledMismatches", md(summary + "| Configuration |  |  |  |  |\n"), md("## Configuration\n"), "a row of empty cells")
-        no("get_metadata_details", "controlledMismatches", md(summary + "| Configuration | modalityUseMode | Checked: DontUse | Use | MISMATCH |\n"), md("## Configuration\n"), "a mismatch the summary does not count")
-        no("get_bm_activity", "maxFrames", data({"verdict": "idle", "uiThread": {"topFrames": "a, b, c"}}), data({"verdict": "idle"}), "stack frames as a string")
-        ok("get_bm_activity", "maxFrames", data({"verdict": "idle"}), data({"verdict": "idle"}))
-        no("get_tech_log", "profile", md("## locks\n"), md("## Profiles\n"), "the heading alone")
-        meaning = "Reconstruct managed lock waits and transaction lifetimes."
-        ok("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n" + meaning + "\n"), md("## Profiles\n"))
-        ok("get_tech_log", "profile", md("## locks\n\n**Read:** Use briefly.\n\n**Meaning:** " + meaning + "\n"), md("## Profiles\n"))
-        no("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n\n## db\n\n**Meaning:** " + meaning + "\n"), md("## Profiles\n"), "a description of another profile")
-        xml = lambda history, *ev: md("```xml\n<config xmlns=\"http://v8.1c.ru/v8/tech-log\"><log history='%s'>%s</log></config>\n```\n" % (history, "".join(f'<event><eq property="name" value="{e}"/></event>' for e in ev)))
-        ok("manage_tech_log", "historyHours", xml(13, "SDBL"), xml(1, "SDBL"))
-        no("manage_tech_log", "historyHours", md(xml(1, "SDBL").text + '<!-- history="13" -->'), xml(1, "SDBL"), "13 only in a comment")
-        ok("manage_tech_log", "profile", xml(1, "TLOCK", "TTIMEOUT", "TDEADLOCK"), xml(1, "SDBL"))
-        no("manage_tech_log", "profile", md(xml(1, "EXCP").text + "\nTLOCK TTIMEOUT TDEADLOCK\n"), xml(1, "SDBL"), "lock events named outside the capture")
-        topics = "| Topic | Fetch with |\n| --- | --- |\n| Setting the data type | section=#setting-the-data-type |\n"
-        core = md("# modify_metadata\n\n## Parameters\n\nlong " * 30 + "\n## Guide\n\n" + topics)
-        contents = "# modify_metadata\n\n## Sections\n\n| Section | Anchor |\n| --- | --- |\n"
-        ok("get_tool_guide", "mode", md(contents + "| Parameters | #parameters |\n| Guide | #guide |\n| Setting the data type | #setting-the-data-type |\n"), core)
-        no("get_tool_guide", "mode", md(contents + "| Parameters | #missing |\n| Parameters | #missing |\n| Parameters | #missing |\n"), core, "one section three times with a wrong anchor")
-        no("get_tool_guide", "mode", md(contents + "| Parameters | #parameters |\n| Guide | #guide |\n| Setting the data type | #x |\n"), core, "an anchor that is not the topic's")
-        no("get_tool_guide", "mode", md(contents + "| Parameters | #parameters |\n| Guide | #guide |\n"), core, "a topic left out")
+    def test_the_context_of_a_match_is_lines_of_the_fixture(self) -> None:
+        from scanner.expect import CODE, DCS, SCHEMA, context, grep, hit_lines
+        hit = grep("Т.Ссылка", DCS)
+        shown = lambda around, at=hit[0][1]: md(f'## Search Results for "Т.Ссылка"\n\n**Total matching lines:** 1 in **1** files\n\n### {SCHEMA}\n\n**Line {at}:**\n```xml\n' + "\n".join(context(hit, DCS, around)[0]) + "\n```\n")
+        self.assertTrue(run("search_in_dcs", "contextLines", shown(0), shown(2)))
+        self.assertFalse(run("search_in_dcs", "contextLines", shown(2), shown(2)), "the whole context")
+        self.assertFalse(run("search_in_dcs", "contextLines", shown(0, hit[0][1] + 1), shown(2)), "the label of a neighbour line")
+        self.assertFalse(run("search_in_dcs", "contextLines", md(shown(0).text.replace("```xml\n", "```xml\n1")), shown(2)), "a line the schema does not have")
+        lines = hit_lines(grep("Пересчитать", CODE), CODE)
+        found = lambda said, ls: md(f"**Total matching lines:** {len(lines)} in **2** files{said}\n\n```text\n" + "\n".join(ls) + "\n```")
+        b = found("", lines)
+        self.assertTrue(run("search_in_code", "limit", found(f" (showing 2 of {len(lines)})", lines[:2]), b))
+        self.assertFalse(run("search_in_code", "limit", found(f" (showing 2 of {len(lines)})", lines[3:5]), b), "two lines, but not the first two")
+        self.assertFalse(run("search_in_code", "limit", found(f" (showing 2 of {len(lines)})", lines[:1] * 2), b), "a line repeated")
+        self.assertFalse(run("search_in_code", "limit", b, b))
 
-    def test_lines_shown_are_lines_of_the_whole_answer(self) -> None:
-        e = effect("search_in_code", "limit")
-        lines = [f"CommonModule.Run Module:{i} [Procedure P]: Calc();" for i in range(1, 10)]
-        b = md("Total: 9 matching lines in 2 files\n\n```text\n" + "\n".join(lines) + "\n```")
-        self.assertTrue(e.test(md("Total: 9 (2 shown)\n\n```text\n" + "\n".join(lines[3:5]) + "\n```"), b))
-        self.assertFalse(e.test(md("Total: 9 (2 shown)\n\n```text\n" + lines[0] + "\nCommonModule.Run Module:99 [Procedure P]: Calc();\n```"), b))
-        self.assertFalse(e.test(md("Total: 9 (2 shown)\n\n```text\n" + lines[0] + "\n" + lines[0] + "\n```"), b))
-        self.assertFalse(e.test(b, b))
+    def test_a_reference_entry_and_a_capture_preview_agree_with_themselves(self) -> None:
+        index = md("**events:** TLOCK, SDBL\n\n**properties:** Sql\n\n**profiles:** locks, db\n\n**problems:** slow-db\n")
+        card = lambda name, events: f"## {name}\n\n**Meaning:** Lock waits.\n\n**Events:** {events}\n\n**Minimum duration (ms):** 0\n\n**Retention (hours):** 1\n\n**Sources:**\n\n- [doc](https://example.org/doc)\n"
+        self.assertTrue(run("get_tech_log", "profile", md(card("locks", "TLOCK, SDBL")), index))
+        self.assertFalse(run("get_tech_log", "profile", md("## locks\n"), index), "the heading alone")
+        self.assertFalse(run("get_tech_log", "profile", md(card("locks", "TLOCK, CALL")), index), "an event the index does not list")
+        self.assertFalse(run("get_tech_log", "profile", md(card("other", "TLOCK, SDBL")), index), "a profile the index does not list")
+        self.assertFalse(run("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n\n" + card("db", "TLOCK, SDBL")), index), "a description of another profile")
+
+        def preview(name: str, events: list, history: int = 1, note: str = "", config: list = None) -> Answer:
+            log = "".join(f'<event><eq property="name" value="{x}"/></event>' for x in config or events)
+            xml = f'<config xmlns="http://v8.1c.ru/v8/tech-log"><log location="scan/tl" history="{history}">{log}<property name="all"/></log></config>'
+            rows = [{"Element": x, "Effect / reason": "why", "Cost": "low"} for x in ["log", "event", "property"] + ["event " + x for x in config or events]]
+            return md(f"# Capture preview\n\n```xml\n{xml}\n```\n{note}\n" + table(rows) + "\n" + card(name, ", ".join(events)))
+        b = preview("db", ["SDBL", "EXCP"])
+        self.assertTrue(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], 13), b))
+        self.assertFalse(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], note='<!-- history="13" -->'), b), "13 only in a comment")
+        self.assertFalse(run("manage_tech_log", "historyHours", preview("db", ["SDBL"], 13), b), "an event lost on the way")
+        self.assertTrue(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"]), b))
+        self.assertFalse(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"], config=["EXCP"]), b), "lock events named outside the capture")
+        self.assertFalse(run("manage_tech_log", "profile", preview("db", ["TLOCK", "TTIMEOUT"]), b), "the reference of another profile")
 
 
 if __name__ == "__main__":
