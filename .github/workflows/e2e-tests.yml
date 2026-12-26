@@ -509,6 +509,13 @@ jobs:
           done
           [ "$ok" = 1 ] || { echo "[edt] ERROR: plugin overlay failed"; exit 1; }
 
+      - name: "trial: sample the machine load every 15 s (fork only)"
+        shell: bash
+        run: |
+          nohup bash -c 'while true; do
+            printf "%s load %s cpu %s top %s\n" "$(date +%s)" "$(cut -d" " -f1-3 /proc/loadavg)" "$(head -n1 /proc/stat | cut -d" " -f3-)" \
+              "$(ps -eo pcpu,nlwp,comm --sort=-pcpu --no-headers | head -n 2 | tr -s " " | tr "\n" ";")"
+            sleep 15; done' > "$RUNNER_TEMP/load.log" 2>&1 &
       - name: "EDT setup 8/8 · boot headless + wait :8765 [ALWAYS — index NOT cached]"
         shell: bash
         run: |
@@ -713,6 +720,31 @@ jobs:
             ${{ runner.temp }}/stdio-headless/command-stop-threads.txt
             ${{ runner.temp }}/stdio-headless/command-stop-workspace/.metadata/.log
           include-hidden-files: true
+          if-no-files-found: ignore
+
+      - name: "trial: spinning threads and load before Stop EDT (fork only)"
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "$(date +%s) end"
+            if [ -n "${edt_pid:-}" ] && [ -d "/proc/$edt_pid" ]; then
+              "$JAVA_HOME/bin/jcmd" "$edt_pid" Thread.print > "$RUNNER_TEMP/threads.txt" 2>&1 || true
+              echo "threads $(grep -c '^"' "$RUNNER_TEMP/threads.txt") readLine $(grep -c 'RandomAccessFileIpcMonitor.readLine' "$RUNNER_TEMP/threads.txt") launcher $(grep -c 'MmfProcessLauncher' "$RUNNER_TEMP/threads.txt")"
+              echo "edt_cpu_ticks $(cut -d' ' -f14-15 /proc/$edt_pid/stat)"
+            fi
+            echo "bundle_null $(grep -c '"bundle" is null' "${edt_log:-$RUNNER_TEMP/edt.log}" 2>/dev/null)"
+          } >> "$RUNNER_TEMP/load.log"
+          tail -n 5 "$RUNNER_TEMP/load.log"
+
+      - name: "trial: upload the load samples (fork only)"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-load-${{ inputs.edt }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/load.log
+            ${{ runner.temp }}/threads.txt
           if-no-files-found: ignore
 
       - name: Stop EDT
