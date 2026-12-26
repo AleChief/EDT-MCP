@@ -64,6 +64,65 @@ def rows(text: str, head: str = "") -> list[dict[str, str]]:
     return out
 
 
+def tables(a: Answer) -> list[tuple[str, list[dict[str, str]]]]:
+    """Every Markdown table of the answer with the nearest heading above it: (heading, rows with all columns)."""
+    out: list[tuple[str, list[dict[str, str]]]] = []
+    heading, names, block = "", None, False
+    for line in a.t.splitlines():
+        if line.startswith("```"):
+            block = not block
+        if block:
+            continue
+        if re.match(r"#{1,6} ", line):
+            heading = line.lstrip("#").strip()
+        if not line.lstrip().startswith("|"):
+            names = None
+            continue
+        cells = [c.strip().replace("\\|", "|").strip("`") for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+        if names is None:
+            names = cells
+            out.append((heading, []))
+        elif not all(re.fullmatch(r":?-+:?", c or "-") for c in cells):
+            out[-1][1].append(dict(zip(names, cells)))
+    return out
+
+
+def blocks(a: Answer) -> list[list[str]]:
+    """Every fenced code block as its list of lines."""
+    return [blk.split("\n")[:-1] for blk in re.findall(r"```[^\n]*\n(.*?)```", a.t, re.S)]
+
+
+def fields(a: Answer) -> dict[str, str]:
+    """Labelled values outside code: **Label:** value (several on a line, split by ·) and a plain Label: value line."""
+    out: dict[str, str] = {}
+    for line in prose(a):
+        for k, v in re.findall(r"\*\*([^*]+?):?\*\*:? *([^·*]*)", line):
+            out.setdefault(k.strip().rstrip(":"), v.strip())
+        hit = re.match(r"([A-Z][\w ]{0,40}): (.+)$", line.strip())
+        if hit and not line.startswith("**"):
+            out.setdefault(hit[1], hit[2].strip())
+    return out
+
+
+def exactly(got: list[Any], want: list[Any], ordered: bool = True) -> bool:
+    """Whole items compared: the same items, in the same order when ordered; repeats count either way."""
+    import json
+    key = lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True)  # noqa: E731
+    return [key(x) for x in got] == [key(x) for x in want] if ordered else Counter(map(key, got)) == Counter(map(key, want))
+
+
+def where(got: list[Any], whole: list[Any], keep: Callable[[Any], bool], ordered: bool = True) -> bool:
+    """A filter: exactly the items of the whole answer it keeps, and at least one is dropped and one is kept."""
+    want = [x for x in whole if keep(x)]
+    return 0 < len(want) < len(whole) and exactly(got, want, ordered)
+
+
+def sliced(got: list[Any], whole: list[Any], offset: int, limit: int | None) -> bool:
+    """A page: exactly whole[offset:offset + limit], and the whole answer has more than the page."""
+    want = whole[offset:None if limit is None else offset + limit]
+    return bool(want) and len(want) < len(whole) and exactly(got, want)
+
+
 def col(a: Answer, name: str) -> list[str]:
     return [r[name] for r in rows(a.t, name)]
 
