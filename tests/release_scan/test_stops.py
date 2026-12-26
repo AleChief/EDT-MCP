@@ -970,11 +970,15 @@ class Effects(unittest.TestCase):
         self.assertTrue(passes(docs, data({"proposals": [{"displayString": "Курс(Валюта)", "documentation": "d"}]}), plain))
         self.assertFalse(passes(docs, data({"proposals": [{"displayString": "Курс(Валюта)"}, {"displayString": "Другое()"}]}), plain), "longer, but no descriptions")
         import base64
+        import struct
+        import zlib
         from scanner import model as m
         pic = effect("export_common_picture", "variant")
         sel = lambda b64: data({"variants": [{"name": "Picture.png"}], "selected": {"name": "Picture.png", "pngBase64": b64}})
         self.assertTrue(passes(pic, sel(base64.b64encode(m._png(3)).decode()), data({"variants": [{"name": "Picture.png"}]})), "another encoding of a picture")
-        for bad in (m.PNG[:8] + b"x", m.PNG[:-4], m.PNG[:-2] + b"\0\0"):
+        chunk = lambda tag, body: struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+        short = m.PNG[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0")) + chunk(b"IEND", b"")
+        for bad in (m.PNG[:8] + b"x", m.PNG[:-4], m.PNG[:-2] + b"\0\0", short):
             self.assertFalse(passes(pic, sel(base64.b64encode(bad).decode()), data({"variants": [{"name": "Picture.png"}]})), "a cut or damaged PNG")
         self.assertFalse(passes(pic, sel(""), data({"variants": [{"name": "Picture.png"}]})), "a selected variant with no bytes")
         self.assertFalse(passes(pic, sel("not base64!"), data({"variants": [{"name": "Picture.png"}]})), "bytes that do not decode")
@@ -1033,6 +1037,10 @@ class Effects(unittest.TestCase):
         no("get_bm_activity", "maxFrames", data({"verdict": "idle", "uiThread": {"topFrames": "a, b, c"}}), data({"verdict": "idle"}), "stack frames as a string")
         ok("get_bm_activity", "maxFrames", data({"verdict": "idle"}), data({"verdict": "idle"}))
         no("get_tech_log", "profile", md("## locks\n"), md("## Profiles\n"), "the heading alone")
+        meaning = "Reconstruct managed lock waits and transaction lifetimes."
+        ok("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n" + meaning + "\n"), md("## Profiles\n"))
+        ok("get_tech_log", "profile", md("## locks\n\n**Read:** Use briefly.\n\n**Meaning:** " + meaning + "\n"), md("## Profiles\n"))
+        no("get_tech_log", "profile", md("## locks\n\n**Meaning:**\n\n## db\n\n**Meaning:** " + meaning + "\n"), md("## Profiles\n"), "a description of another profile")
         xml = lambda history, *ev: md("```xml\n<config xmlns=\"http://v8.1c.ru/v8/tech-log\"><log history='%s'>%s</log></config>\n```\n" % (history, "".join(f'<event><eq property="name" value="{e}"/></event>' for e in ev)))
         ok("manage_tech_log", "historyHours", xml(13, "SDBL"), xml(1, "SDBL"))
         no("manage_tech_log", "historyHours", md(xml(1, "SDBL").text + '<!-- history="13" -->'), xml(1, "SDBL"), "13 only in a comment")

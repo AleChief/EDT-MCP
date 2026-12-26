@@ -127,10 +127,23 @@ def png_ok(data: bytes) -> bool:
         tags.append(tag)
         idat += body if tag == b"IDAT" else b""
         at += 12 + size
+    if at != len(data) or tags[:1] != [b"IHDR"] or tags[-1:] != [b"IEND"]:
+        return False
+    width, height, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", data[16:29])
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
+    if not (width and height and channels and interlace in (0, 1)):
+        return False
+    # Adam7 passes: start and step of columns and rows; one pass covers the whole image when not interlaced
+    passes = [(0, 1, 0, 1)] if interlace == 0 else [(0, 8, 0, 8), (4, 8, 0, 8), (0, 4, 4, 8), (2, 4, 0, 4), (0, 2, 2, 4), (1, 2, 0, 2), (0, 1, 1, 2)]
+    want = 0
+    for x0, dx, y0, dy in passes:
+        w, h = (width - x0 + dx - 1) // dx if width > x0 else 0, (height - y0 + dy - 1) // dy if height > y0 else 0
+        want += h * (1 + (w * channels * depth + 7) // 8) if w else 0
     try:
-        return at == len(data) and tags[:1] == [b"IHDR"] and tags[-1:] == [b"IEND"] and bool(zlib.decompress(idat))
+        raw = zlib.decompress(idat)
     except zlib.error:
         return False
+    return len(raw) == want
 
 
 TL = "{http://v8.1c.ru/v8/tech-log}"
@@ -163,6 +176,12 @@ def names(a: Answer) -> set[str]:
 def has(a: Answer, tag: str) -> bool:
     c = capture(a)
     return c is not None and c.find(TL + tag) is not None
+
+
+def section(text: str, heading: str) -> str:
+    """The text of a ## section up to the next ## heading; empty when there is none."""
+    x = re.search(r"^## " + re.escape(heading) + r" *\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return x.group(1) if x else ""
 
 
 def slug(title: str) -> str:
@@ -484,7 +503,7 @@ EFFECTS = [
     P("get_tech_log", "limit", {"path": TJ, "mode": "events"}, 2, lambda a, b: len(col(a, "Event")) == 2 and within(rows(a.t, "Event"), rows(b.t, "Event")) and len(col(b, "Event")) == 5 and says(a, 5, b), "two of the five events and their total"),
     P("get_tech_log", "offset", {"path": TJ, "mode": "events"}, 4, lambda a, b: col(a, "Event") == ["TDEADLOCK"], "the last event"),
     P("get_tech_log", "problem", {"mode": "describe"}, "slow-db", lambda a, b: "slow-db" in a.text and len(a.text) < len(b.text), "the description of one problem"),
-    P("get_tech_log", "profile", {"mode": "describe"}, "locks", lambda a, b: re.search(r"^## locks *\n+\*\*Meaning:\*\* \S.{20,}", a.text, re.M) and a.text != b.text, "the description of the profile"),
+    P("get_tech_log", "profile", {"mode": "describe"}, "locks", lambda a, b: re.search(r"\*\*Meaning:\*\*\s*[^*\s][^*]{19,}", section(a.text, "locks")) and a.text != b.text, "the description of the profile"),
     P("manage_tech_log", "profile", {"mode": "preview", "location": "scan/tl"}, "locks", lambda a, b: {"TLOCK", "TTIMEOUT", "TDEADLOCK"} <= names(a) and "TLOCK" not in names(b), "lock events in the capture"),
     P("manage_tech_log", "thresholdMs", {"mode": "preview", "location": "scan/tl", "profile": "slow-calls"}, 777, lambda a, b: {"CALL", "SCALL"} <= names(a) and all([q.get("value") for q in e.findall(TL + "ge") if q.get("property") == "durationus"] == ["777000"] for e in events(a) if e.find(TL + "eq").get("value") in ("CALL", "SCALL")), "the threshold of 777 ms on every call event"),
     P("manage_tech_log", "infobase", {"mode": "preview", "location": "scan/tl", "profile": "db"}, "ПробнаяБаза", lambda a, b: bool(events(a)) and all(any(q.get("property") == "p:processName" and q.get("value") == "ПробнаяБаза" for q in e.findall(TL + "eq")) for e in events(a)) and "ПробнаяБаза" not in ET.tostring(log(b), encoding="unicode"), "a filter by infobase on every event"),
