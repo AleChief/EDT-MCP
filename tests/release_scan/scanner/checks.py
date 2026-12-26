@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from . import bsltext, model as m
 from .effects import BASE, EFFECTS, passes
 from .expect import CALL_LINES, CALLS, COMMON, DEMO, EXT, FORM, ORDER, ORDERS, PRICES, SCHEMA, col, rows
-from .lab import Lab
+from .lab import Lab, norm
 from .names import of_dump
 from .report import enum, kind
 from .units import GROUPS, NEEDS_OTHER, NEEDS_PLATFORM
@@ -37,6 +38,76 @@ def base(lab: Lab) -> None:
     for t in lab.schema:
         if t not in {x for g in GROUPS.values() for x in g}:
             lab.add(f"tool.{t}.known", "New tool", None, tool=t, area="tool", sev="minor", cause="no-check", expected="there is no check for this tool yet: add rows to scanner/effects.py")
+
+
+# Base answers that change between two identical calls by their nature: they are not repeated.
+VOLATILE = {"get_mcp_history": "the history grows with every call", "get_server_status": "active calls and running jobs of the moment", "get_bm_activity": "sampled activity with times",
+            "get_edt_version": "version timing: the base step keeps no snapshot of it either", "debug_status": "live debug targets and launch counters", "semantic_index": "indexing status and progress",
+            "edt_dialog": "the dialogs open in EDT at the moment", "list_projects": "the build state of every project", "get_profiling_results": "measurements with times",
+            "get_problem_summary": "marker counters: EDT background checks may still add markers", "get_project_errors": "marker counters, as above", "get_markers": "marker counters, as above"}
+
+
+def repeat(lab: Lab) -> None:
+    """A second identical read gives the same answer."""
+    for t, args in BASE.items():
+        if t in VOLATILE or not lab.has(t):
+            continue
+        full = with_project(lab, t, args)
+        a = lab.call(t, full)
+        if a.error or a.image and not a.text:  # a picture alone has no text to compare
+            continue
+        b = lab.call(t, full, again=True)
+        x, y = (norm(v.full()).splitlines() for v in (a, b))
+        i = next((i for i, (p, q) in enumerate(zip(x + [""], y + [""])) if p != q), None)
+        lab.add(f"tool.{t}.repeat", "A repeated call gives the same answer", i is None, tool=t, area="tool", cause="repeat-differs", call=b, expected="the answer of the first call",
+                actual="" if i is None else f"line {i + 1}: first '{(x + [''])[i][:400]}', then '{(y + [''])[i][:400]}'")
+
+
+def mentions(p: str, text: str) -> bool:
+    return re.search(rf"(?<![\w]){re.escape(p)}(?![\w])", text) is not None
+
+
+def required(lab: Lab) -> None:
+    """A read call without a required parameter, or with a value of the wrong type, is refused by the parameter's name."""
+    order = ("integer", "number", "boolean")
+    for t, args in BASE.items():
+        if not lab.has(t) or lab.schema[t]["write"] or not isinstance(lab.params(t), dict):
+            continue
+        full = with_project(lab, t, args)
+        if lab.call(t, full).error:
+            continue
+        for p in [p for p in lab.schema[t]["required"] if p in full]:
+            a = lab.call(t, {k: v for k, v in full.items() if k != p})
+            lab.add(f"required.{t}.{p}", f"{p}: a call without it is refused", a.error and mentions(p, a.text), tool=t, param=p, area="param", sev="minor", cause="missing-param", call=a, expected="a refusal that names the parameter")
+        typed = sorted((order.index(kind(s)), p) for p, s in lab.params(t).items() if isinstance(s, dict) and kind(s) in order)
+        if typed:
+            p = typed[0][1]
+            a = lab.call(t, {**full, p: {"wrong": "type"} if kind(lab.params(t)[p]) == "boolean" else "not_a_number"})
+            note = re.search(rf"(?i)(?<!\w){re.escape(p)}(?!\w)[^\n]{{0,120}}(ignor|invalid|wrong|expected|must be|not a)|(ignor|invalid|wrong|not a valid)[^\n]{{0,120}}(?<!\w){re.escape(p)}(?!\w)", a.full())
+            lab.add(f"type.{t}.{p}", f"{p}: a value of the wrong type is not taken silently", mentions(p, a.text) if a.error else note is not None, tool=t, param=p, area="param", sev="minor", cause="wrong-type", call=a,
+                    expected="a refusal that names the parameter, or a note that the value was ignored")
+
+
+TYPES = {"string", "integer", "number", "boolean", "array", "object", "null"}
+
+
+def schema_faults(s: Any, at: str = "inputSchema") -> list[str]:
+    """A required name without its property, a type JSON Schema does not have, an enum that is empty or repeats a value."""
+    if not isinstance(s, dict):
+        return [f"{at} is not an object"]
+    props, req, t = s.get("properties", {}), s.get("required", []), s.get("type")
+    out = [] if isinstance(props, dict) else [f"{at}.properties is not an object"]
+    props = props if isinstance(props, dict) else {}
+    out += [f"{at}.required is not a list"] if not isinstance(req, list) else [f"{at}.required names {r!r}, which is not in properties" for r in req if not isinstance(r, str) or r not in props]
+    out += [f"{at}.type {x!r} is not a JSON Schema type" for x in (t if isinstance(t, list) else [t]) if t is not None and (not isinstance(x, str) or x not in TYPES)]
+    e = s.get("enum", [None])
+    if not isinstance(e, list) or not e or len({json.dumps(x, sort_keys=True) for x in e}) < len(e):
+        out.append(f"{at}.enum is not a non-empty list of distinct values: {json.dumps(e, ensure_ascii=False)[:200]}")
+    items = s.get("items")
+    for k, v in [*((f"{at}.{k}", v) for k, v in props.items()), *((f"{at}[]", v) for v in (items if isinstance(items, list) else [items] if items is not None else [])),
+                 *((f"{at}.{k}", v) for k in ("anyOf", "oneOf", "allOf") for v in (s.get(k) if isinstance(s.get(k), list) else [])), *(((f"{at}.*", s["additionalProperties"]),) if isinstance(s.get("additionalProperties"), dict) else ())]:
+        out += schema_faults(v, k)
+    return out
 
 
 def params(lab: Lab) -> None:
@@ -309,3 +380,12 @@ def contract(lab: Lab) -> None:
             lab.add(f"contract.flag.{t}", "A refusal is flagged as an error", False, tool=t, area="contract", cause="not-flagged", call=a, expected="isError: true")
     for t, args, a in {t: (t, x, a) for t, x, a in lab.crashes}.values():
         lab.add(f"contract.crash.{t}", "The user does not see internal Java errors", False, tool=t, area="contract", cause="raw-exception", call=a, expected="a clear reason for the refusal")
+    for t, args, a in {t: (t, x, a) for t, x, a in lab.garbled}.values():
+        lab.add(f"contract.text.{t}", "The text of the answer is not garbled", False, tool=t, area="contract", cause="broken-text", call=a, expected="no U+FFFD and no Cyrillic read in a wrong encoding (Ð/Ñ or Р/С followed by a symbol)")
+    misfit = {t: a for t, _, a in lab.misfit}
+    for t, s in lab.schema.items():  # written on failure only: a pass here would hide that the tool has no check of its own
+        bad, a = schema_faults(s.get("input")), misfit.get(t)
+        if a is not None:
+            bad.append("structuredContent lacks " + ", ".join(k for k in s["output"]["required"] if k not in a.d) + ", which the outputSchema requires")
+        if bad:
+            lab.add(f"tool.{t}.schema", "The schema in tools/list is valid and the answer follows its outputSchema", False, tool=t, area="tool", cause="bad-schema", call=a, expected="required names are properties, types are JSON Schema types, enums are non-empty and distinct; the top-level required keys of the outputSchema are in structuredContent", actual="; ".join(bad))

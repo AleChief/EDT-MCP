@@ -26,6 +26,19 @@ NOISE = [(re.compile(r'(?<![^\s"`(])[^\s"`(]*release-scan-\w+[/\\]+ws-files'), "
          (re.compile(r"cmp-[\w-]+"), "<comparison>"), (re.compile(r'"(breakpointId|nodeId)": \d+'), r'"\1": <…>'), (re.compile(r"\b(contentHash|hash)\W+[0-9a-f]{12,}"), r"\1 <…>")]
 
 
+# Internals of the server: the known Java errors (in a refusal), a fully qualified exception class (in a refusal), a stack
+# frame line (in any answer, the text or the structure). A guide may name a Java class; only a frame says it is a trace.
+CRASH = re.compile(r"NullPointer|ClassCast|IllegalState|java\.lang\.|Cannot invoke|must be of type 'class|Internal error")
+EXCEPTION = re.compile(r"\b[a-z]+(?:\.[a-z0-9_]+)+\.[A-Z]\w*(?:Exception|Error)\b")
+FRAME = re.compile(r"(?:^|\n|\\n)[ \t]*(?:\\t)?at (?:[a-z_$][\w$]*\.)+(?:[\w$]+\.)*[\w$<>]+\(")
+# Broken text: U+FFFD, or Cyrillic UTF-8 read as Latin-1 (Ð/Ñ + U+0080..U+00BF) or as cp1251 (Р/С + a byte the pair gives)
+GARBLED = re.compile("\ufffd|[\u00d0\u00d1][\u0080-\u00bf]|[РС][ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—™љ›њќћџ]")
+
+
+def leaks(a: Answer) -> bool:
+    return bool(FRAME.search(a.full()) or a.error and (CRASH.search(a.text) or EXCEPTION.search(a.full())))
+
+
 def norm(text: str) -> str:
     for rx, to in NOISE:
         text = rx.sub(to, text)
@@ -39,7 +52,8 @@ class Lab:
         self.schema: dict[str, dict] = {}
         for n, t in client.tools.items():
             s = t.get("inputSchema", {})
-            self.schema[n] = {"description": t.get("description") or "", "params": s.get("properties", {}), "required": s.get("required", []), "write": not (t.get("annotations") or {}).get("readOnlyHint")}
+            self.schema[n] = {"description": t.get("description") or "", "params": s.get("properties", {}), "required": s.get("required", []), "write": not (t.get("annotations") or {}).get("readOnlyHint"),
+                              "input": s, "output": t.get("outputSchema") or {}}
         self.checks: list[dict[str, Any]] = []
         self.calls: dict[str, Answer] = {}
         self.count = 0
@@ -49,6 +63,8 @@ class Lab:
         self.unflagged: list[tuple[str, dict, Answer]] = []
         self.crashes: list[tuple[str, dict, Answer]] = []
         self.silent: list[tuple[str, dict, Answer]] = []
+        self.garbled: list[tuple[str, dict, Answer]] = []
+        self.misfit: list[tuple[str, dict, Answer]] = []  # structuredContent without a key the outputSchema requires
 
     def has(self, tool: str, param: str | None = None) -> bool:
         return tool in self.schema and (param is None or param in self.params(tool))
@@ -82,8 +98,13 @@ class Lab:
                 self.silent.append((tool, sent, a))
             if not a.error and (re.match(r"\s*success: false", a.text) or a.d.get("success") is False):
                 self.unflagged.append((tool, sent, a))
-            if a.error and re.search(r"NullPointer|ClassCast|IllegalState|java\.lang\.|Cannot invoke|must be of type 'class|Internal error", a.text):
+            if leaks(a):
                 self.crashes.append((tool, sent, a))
+            if GARBLED.search(a.full()):
+                self.garbled.append((tool, sent, a))
+            need = (self.schema.get(tool) or {}).get("output", {}).get("required") or []
+            if not a.error and isinstance(a.data, dict) and isinstance(need, list) and [k for k in need if k not in a.data]:
+                self.misfit.append((tool, sent, a))
         return a
 
     def add(self, cid: str, title: str, ok: bool | None, *, tool: str | None = None, param: str | None = None, area: str = "answer", sev: str = "major", cause: str = "", call: Any = None, expected: str = "",

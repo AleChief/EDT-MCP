@@ -133,7 +133,7 @@ def scan_body(lab: Lab, edt: Edt, home: Path, java: Path | None, source: Path | 
         run_step(lab, edt, title, *run)
     w = edits.Project(lab, edt, edits.W)
     try:
-        step("answers", *[lambda f=f: f(lab) for f in (checks.base, checks.params, checks.negative, checks.objects, checks.properties, checks.forms, checks.modules, checks.calls, checks.queries, checks.extension, checks.descriptions)], lambda: selftest.run(lab), lambda: http_checks.run(lab, edt.port), lambda: extras.run(lab))
+        step("answers", *[lambda f=f: f(lab) for f in (checks.base, checks.repeat, checks.params, checks.negative, checks.required, checks.objects, checks.properties, checks.forms, checks.modules, checks.calls, checks.queries, checks.extension, checks.descriptions)], lambda: selftest.run(lab), lambda: http_checks.run(lab, edt.port), lambda: extras.run(lab))
         if not quick:
             step("code edits and renames", lambda: load(edits.W, "scan/cf"), lambda: edits.modules(lab, w), lambda: edits.debug(lab, w), lambda: edits.fresh(lab, w))
             step("renames in a row", lambda: load("Race", "scan/cf"), lambda: edits.rename(lab, edits.Project(lab, edt, "Race")), lambda: edits.race(lab, edits.Project(lab, edt, "Race")))

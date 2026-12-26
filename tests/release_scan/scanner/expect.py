@@ -285,9 +285,20 @@ def notice(total: int, offset: int, shown: int) -> list[int]:
     return [total, offset + 1, offset + shown, total] + ([offset + shown] if offset + shown < total else [])
 
 
+def counters(a: Answer) -> list[str]:
+    """What each number the answer states is: the **Label:** of every value outside headings, tables, quotes and code that holds a number, its own numbers masked."""
+    parts = [re.split(r"\*\*([^*]+):\*\*", x) for x in content(a) if not x.lstrip().startswith(">")]
+    return [re.sub(r"\d+", "#", k) for p in parts for k, v in zip(p[1::2], p[2::2]) if ints(k + " " + v)]
+
+
+def shape(a: Answer) -> list[str]:
+    """The lines outside headings, tables and code with every number masked: the labels around the numbers, for answers of one layout."""
+    return [re.sub(r"\d+", "#", x) for x in content(a)]
+
+
 def frame(a: Answer, whole: Answer, numbers: list[int]) -> bool:
-    """A list answer around its rows: the headings of the whole answer and exactly these numbers stated."""
-    return outline(a) == outline(whole) and stated(a) == numbers
+    """A list answer around its rows: the headings and the counter labels of the whole answer and exactly these numbers stated."""
+    return outline(a) == outline(whole) and stated(a) == numbers and counters(a) == counters(whole)
 
 
 def refusal(b: Answer, *kinds: str) -> bool:
@@ -562,17 +573,20 @@ TAG = {"name": "Важное", "color": "#FF0000", "description": "Провер�
 PIXELS = [[(200, 30, 30)] * 2] * 2  # model.PNG: a 2x2 picture of one colour
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 YES = {"true": "Yes", "false": "No"}
+NUMBER = "Number(15, 2, Signed)"  # model.NUM as MetadataTypeLabels writes it: 15 digits, 2 of them fractional, any sign
+# the one file of the fixture's picture: no variant attributes, which the server writes as '-' and zero glyph sizes
+VARIANT = {"name": "Picture.png", "dpi": "-", "theme": "-", "interfaceVariant": "-", "pictureDirection": "-", "template": False, "glyphWidth": 0, "glyphHeight": 0, "contentType": "image/png", "sizeBytes": len(m.PNG)}
 
 
 def projects(a: Answer, b: Answer) -> bool:
-    """Structured projects: records of typed fields with a lifecycle of a phase and flags, no name twice; Demo and DemoExt as in the table of b."""
+    """Structured projects: records of typed fields with a lifecycle of a phase and flags, no name twice, each a project of the table of b; Demo and DemoExt as there."""
     ps, flat = a.d["projects"], {r["Name"]: r for r in one(b)}
     shape = {"name": str, "state": str, "open": bool, "edtProject": bool, "natures": str, "lifecycle": dict}
     row = lambda p: [p["name"], p["state"], YES[str(p["open"]).lower()], YES[str(p["edtProject"]).lower()], sorted(p["natures"].split(", ")), p.get("reason", "")]  # noqa: E731
     return (a.d.get("success") is True and isinstance(a.d.get("workspace"), str) and bool(a.d["workspace"]) and brief(a) and {DEMO, EXT} <= {p["name"] for p in ps} and len({p["name"] for p in ps}) == len(ps)
             and all(all(type(p.get(k)) is t for k, t in shape.items()) and p["name"] and p["state"] and isinstance(p["lifecycle"].get("phase"), str) and p["lifecycle"]["phase"]
                     and all(type(v) is bool or v and isinstance(v, str) for v in p["lifecycle"].values()) for p in ps)
-            and [row(p) for p in ps if p["name"] in (DEMO, EXT)] == [[sorted(v.split(", ")) if k == "Natures" else v for k, v in flat[x].items()] for x in (DEMO, EXT)]
+            and all(p["name"] in flat for p in ps) and [row(p) for p in ps if p["name"] in (DEMO, EXT)] == [[sorted(v.split(", ")) if k == "Natures" else v for k, v in flat[x].items()] for x in (DEMO, EXT)]
             and all(len(p["lifecycle"]) > 1 for p in ps if p["name"] in (DEMO, EXT)))
 
 
@@ -617,8 +631,8 @@ def catalog_and_error(a: Answer) -> bool:
     """The card of Catalog.Договоры from the fixture (its synonym in every language, the attribute a number of 15 digits, 2 of them fractional), then one error row for the name that does not exist."""
     o = m.BY_NAME["Catalog", "Договоры"]
     want = [("Basic Properties", [{"Property": "Name", "Value": o.name}, {"Property": "Synonym", "Value": o.syn}]), ("Synonym", [{"Language": k, "Value": v} for k, v in m.synonyms("Catalog.Договоры").items()]),
-            ("Attributes", [{"Name": x, "Synonym": s, "Type": "*"} for x, s, _ in o.attrs]), ("Errors", [{"FQN": "Catalog.Missing", "Status": "ERROR", "Reason": "*"}])]
-    return (exactly(masked(a, Reason=bool, Type=lambda v: ints(v) == [15, 2]), want) and outline(a)[1:] == ["Catalog: Договоры"] + [h for h, _ in want]
+            ("Attributes", [{"Name": x, "Synonym": s, "Type": NUMBER} for x, s, _ in o.attrs]), ("Errors", [{"FQN": "Catalog.Missing", "Status": "ERROR", "Reason": "*"}])]
+    return (exactly(masked(a, Reason=bool), want) and outline(a)[1:] == ["Catalog: Договоры"] + [h for h, _ in want]
             and fields(a).get("Origin") == "core" and stated(a) == [])
 
 
@@ -636,7 +650,8 @@ def full_card(a: Answer, b: Answer) -> bool:
     made = ta[-1][1]
     ids = [r[k] for r in made for k in ("typeId", "valueTypeId")]
     return (len(ta) == len(tb) + 1 and len(props) == len(ta[0][1]) > len(tb[0][1]) and all(props.get(k) == v for k, v in fixed.items()) and all(len(r) == 2 for r in ta[0][1])
-            and {r["Object"] for r in made} == {ORDER} | {f"{ORDER}.TabularSection.{t}" for t, _ in o.tabs} and len({(r["Object"], r["Type"]) for r in made}) == len(made) and all(len(r) == 4 and r["Type"] for r in made)
+            and [(r["Object"], r["Type"]) for r in made] == [(ORDER, t + "Type") for t in ("object", "ref", "selection", "list", "manager")] + [(f"{ORDER}.TabularSection.{t}", k) for t, _ in o.tabs for k in ("objectType", "rowType")]
+            and all(len(r) == 4 for r in made)  # the types the platform makes for a document and for each of its tabular sections
             and all(re.fullmatch(UUID, x) for x in ids) and len(set(ids)) == len(ids) and len(outline(a)) == len(outline(b)) + 1 and sum(x != y for x, y in zip(outline(a), outline(b))) == 1
             and fields(a).get("Origin") == fields(b).get("Origin") == "core")
 
@@ -648,7 +663,7 @@ def assignable(a: Answer, member: str) -> bool:
     allowed = [r["Allowed values"].split(", ") for r in rs if r["Kind"] == "ENUM"]
     noted = {w for x in content(a) for w in re.findall(r"\b[a-z]+[A-Z]\w*\b", x)}
     return (len(tables(a)) == 1 and len(outline(a)) == 2 and h.split(": ")[-1] == member and len(by) == len(rs) and all(set(r) == {"Property", "Kind", "Current", "Allowed values"} and r["Property"] and r["Kind"] for r in rs)
-            and by["name"]["Current"] == name and by["synonym"]["Current"].split("=")[-1] == syn and ints(by["type"]["Current"]) == [15, 2] and len(allowed) > 1
+            and by["name"]["Current"] == name and by["synonym"]["Current"].split("=")[-1] == syn and by["type"]["Current"] == NUMBER and len(allowed) > 1
             and all(r["Current"] in r["Allowed values"].split(", ") for r in rs if r["Kind"] == "ENUM") and all(len(set(x)) == len(x) > 1 for x in allowed)
             and all(r["Current"] in YES for r in rs if r["Kind"] == "BOOLEAN") and noted <= set(by) and by["indexing"]["Current"] == "DontIndex"
             and all(len({bool(r["Allowed values"]) for r in rs if r["Kind"] == k}) == 1 for k in {r["Kind"] for r in rs}))
@@ -683,7 +698,7 @@ def controlled_properties(a: Answer, b: Answer) -> bool:
     """Controlled properties of the extension's configuration."""
     rs, xml = one(a), m.configuration_xml([], [], m.EXT_CONF, m.EXT_MORE)
     in_xml = lambda r: re.findall(f"<{r['Property'][:1].upper()}{r['Property'][1:]}>(?:Version)?(.*?)</", xml) == [r["Base"].replace(".", "_")]  # noqa: E731
-    return ({"defaultRunMode", "modalityUseMode", "compatibilityMode"} <= {r["Property"] for r in rs} and len({r["Property"] for r in rs}) == len(rs) and all(set(r) == {"Object", "Property", "Controlled", "Base", "Status"} and r["Object"] == "Configuration" and r["Controlled"].split(": ")[-1] == r["Base"]
+    return (sorted(r["Property"] for r in rs) == ["compatibilityMode", "defaultRunMode", "modalityUseMode"] and all(set(r) == {"Object", "Property", "Controlled", "Base", "Status"} and r["Object"] == "Configuration" and r["Controlled"].split(": ")[-1] == r["Base"]
                                                                   and r["Status"] == "MATCH" and in_xml(r) for r in rs)
             and stated(a) == [0, 0, 1] and len(outline(a)) == 1 and not [r for _, x in tables(b) for r in x if "Controlled" in r])
 
@@ -706,7 +721,7 @@ def pictures(a: Answer, b: Answer, en: str = "") -> bool:
 def inventory(a: Answer) -> bool:
     """The inventory of the picture: one record of a PNG variant named as the fixture's file, of the size of that file."""
     vs = a.d["variants"]
-    return a.d.get("success") is True and isinstance(vs, list) and len(vs) == 1 and holds(vs[0], {"name": "Picture.png", "contentType": "image/png", "sizeBytes": len(m.PNG)})
+    return a.d.get("success") is True and vs == [VARIANT]
 
 
 def picture(a: Answer, b: Answer) -> bool:
@@ -734,7 +749,7 @@ def valid_package(a: Answer, fqn: str) -> bool:
     verdict = re.fullmatch(r"\*\*(.+?)\*\*.*", a.text.splitlines()[0])
     pairs = [x.split(": ", 1) for x in content(a)[1:] if ": " in x]
     said = dict(pairs)
-    return (bool(verdict) and len(pairs) == len(said) == 2 and sum(x.startswith("**") for x in content(a)) == 1 and inline([verdict[1]]) == [fqn] and bool(re.search(r"(?<![\w-])valid(?![\w-])", verdict[1].split("`")[-1]))  # type: ignore[index]
+    return (bool(verdict) and len(pairs) == len(said) == 2 and sum(x.startswith("**") for x in content(a)) == 1 and inline([verdict[1]]) == [fqn] and re.findall(r"[\w-]+", verdict[1].split("`")[-1])[-1:] == ["valid"] and "not" not in verdict[1].split()  # type: ignore[index]
             and not tables(a) and not blocks(a) and stated(a) == [] and said.get("Project", "").strip("*") == DEMO and said.get("Objects filter") == fqn and len(outline(a)) == 1)
 
 
@@ -774,14 +789,15 @@ def references_page(a: Answer, b: Answer) -> bool:
     fa, fb = refs(a), refs(b)
     shown, whole = fa["meta"] + fa["code"], fb["meta"] + fb["code"]
     return (fa["object"] == fb["object"] and len(shown) == 3 < len(whole) == n(b) and part(shown, whole) and fa["other"] == fb["other"] and not exactly(shown[:1] * 3, shown, False)
-            and set(ints(next(iter(fields(a).values())))) == {3} and all(ints(fields(a).get(k, v))[:1] == ints(v)[:1] for k, v in fields(b).items()) and len({json.dumps(x) for x in shown}) == 3)
+            and set(ints(next(iter(fields(a).values())))) == {3} and counters(b)[0] not in counters(a) and n(b) not in stated(a, True) and len({json.dumps(x) for x in shown}) == 3)
 
 
 def references_scope(a: Answer, b: Answer) -> bool:
     """The metadata rows of the whole answer, all of them and nothing from code; the count is the number of rows."""
     fa, fb = refs(a), refs(b)
     return (fa["object"] == fb["object"] and where(fa["meta"] + fa["code"], fb["meta"] + fb["code"], lambda r: r in fb["meta"]) and fa["other"] == fb["other"]
-            and stated(a, True) == [len(fa["meta"])] and stated(b, True)[:1] == [len(fb["meta"]) + len(fb["code"])])
+            and stated(a, True) == [len(fa["meta"])] and stated(b, True)[:1] == [len(fb["meta"]) + len(fb["code"])] and counters(b)[0] not in counters(a)
+            and not [x for x in content(a) if re.search(r" \[\D*\d+(?:; \D*\d+)*\]$", x)])  # the count is not the total of b, and no code reference is anywhere
 
 
 def call(text: str, line: int, name: str) -> str:
@@ -842,8 +858,8 @@ def callers(a: Answer, want: list[Row], about: list[str], unresolved: list[Row] 
 
 
 def callees(a: Answer, want: list[Row], about: list[str]) -> bool:
-    """A callees answer about this method: one table with exactly the calls of the method, the total is their number."""
-    return title(a)[-3:] == about and one(a) == want and stated(a, True) == [len(want)]
+    """A callees answer about this method: one table with exactly the calls of the method, the total calls found their number."""
+    return title(a)[-3:] == about and one(a) == want and stated(a, True) == ints(fields(a)["Total calls found"]) == [len(want)]
 
 
 def callers_chain(a: Answer, b: Answer) -> bool:
@@ -852,7 +868,7 @@ def callers_chain(a: Answer, b: Answer) -> bool:
     depth = [[ints(k), v.strip()] for line in prose(a) for k, v in re.findall(r"\*\*([^*]+):\*\*([^*]*)", line) if ints(k)]
     place = lambda r: [r["fqn"], r["moduleType"], r["Method"], r["Line"]]  # noqa: E731
     return (title(a)[-3:] == title(b)[-3:] == [COMMON, "Module", "ОкруглитьСумму"] and [r["#"] for r in rs] == [str(i + 1) for i in range(len(rs))] and exactly(chain(a), ROUND_CHAIN, ordered=False)
-            and stated(a, True) == [3, len(rs), sum(r[-1] for r in ROUND_CHAIN)] and depth == [[[3], "yes"]] and quotes(a) == quotes(b) and one(b) == ROUND_CALLERS
+            and stated(a, True) == [3, len(rs), sum(r[-1] for r in ROUND_CHAIN)] and len({r["Flags"] for r in rs}) == 2 and depth == [[[3], "yes"]] and quotes(a) == quotes(b) and one(b) == ROUND_CALLERS
             and [place(r) for r in rs if r["Level"] == "1"] == [place(r) for r in one(b)])
 
 
@@ -860,15 +876,15 @@ def callers_page(a: Answer, b: Answer) -> bool:
     """The first caller of the whole table; every counter of the whole answer is kept, and what the page adds is the page size or the total."""
     fa, fb, whole = stated(a, True), stated(b, True), one(b, 0)
     return (title(a) == title(b) and whole == PRICE_CALLERS and sliced(one(a, 0), whole, 0, 1) and tables(a)[1:] == tables(b)[1:] and quotes(a) == quotes(b)
-            and fa[:1] == fb[:1] == [len(whole)] and set(Counter(fa) - Counter(fb)) <= {1, len(whole)} and not Counter(fb) - Counter(fa))
+            and fb[:1] == [len(whole)] and fa == fb[:1] + [1, len(whole)] + fb[1:])
 
 
 def marked(a: Answer, b: Answer, prefix: str) -> bool:
-    """The table of the answer without the prefix, row by row."""
+    """The table of the answer without the prefix, row by row; a row of the prefix marked by a word that is not a no."""
     ra, rb = one(a), one(b)
     off, hit = {r["ExtAPI"] for r in rb}, [y["Qualifier"].startswith(prefix) for y in rb]
     return (title(a) == title(b) and stated(a, True) == stated(b, True) == [len(rb)] and len(ra) == len(rb) and len(off) == 1 and any(hit) and not all(hit)
-            and all({**x, "ExtAPI": ""} == {**y, "ExtAPI": ""} and (x["ExtAPI"] not in off | {""} if h else x["ExtAPI"] == y["ExtAPI"]) for x, y, h in zip(ra, rb, hit)))
+            and all({**x, "ExtAPI": ""} == {**y, "ExtAPI": ""} and (x["ExtAPI"].lower() not in {"", "-", "no", "false", "0", *map(str.lower, off)} if h else x["ExtAPI"] == y["ExtAPI"]) for x, y, h in zip(ra, rb, hit)))
 
 
 def passed(text: str, piece: str, qualifier: str, arg: str, keys: list[str]) -> dict[str, Any]:
@@ -892,7 +908,7 @@ def defined(a: Answer, fqn: str, kind: str, text: str, name: str, source: bool =
     """A go_to_definition answer about a method."""
     keys, src = method_parts(text, name)
     head = {**{k: v for k, v in keys.items() if k != "declarationLine"}, "totalLines": str(len(lines_of(text)))}
-    return (holds(front(a), {"projectName": DEMO, "fqn": fqn, "moduleType": kind, **head, **more}) and ("region" in front(a)) == ("region" in head)
+    return (front(a) == {"projectName": DEMO, "fqn": fqn, "moduleType": kind, **head, **more}
             and blocks(a, True) == ([src] if source else []) and not after(a))
 
 
@@ -916,11 +932,16 @@ PRICE_ASSIST, ORDER_ASSIST = assist(CALLS, "Module", 2, 7, m.M_PRICES, PRICES), 
 # the comment of Цены.Пересчитать: description, parameter (name, type, text), returned value (type, text)
 DOC = re.search(r"// (.+)\n//\n// Параметры:\n//   (\w+) - (\w+) - (.+)\n//\n// Возвращаемое значение:\n//   (\w+) - (.+)\n", m.M_PRICES).groups()  # type: ignore[union-attr]
 TYPE_EN = {"Число": "Number", "Дата": "Date"}
+CONTEXT = "[Server, mobile application (server), mobile standalone server, external connection]"  # where a fixture common module runs: Server and ExternalConnection on, no client
 
 
-def symbol(a: Answer) -> tuple[str, ...]:
-    """The first line of a symbol description as a record: kind, type, signature."""
-    return re.fullmatch(r"(\w+) <(.*?)>\*? (.+?)\*?", plain(after(a)[0]).strip()).groups()  # type: ignore[union-attr]
+def symbol(a: Answer, alone: bool = True) -> tuple[str, ...]:
+    """The first line of a symbol description as a record: kind, type, signature; the contexts of the module and a footnote for a '*' of the first line close it, nothing else when alone."""
+    ls = [plain(x).strip() for x in after(a)]
+    notes = ls[-1:] if "*" in ls[0] else []
+    if not (all(x.startswith("* ") for x in notes) and ls[-1 - len(notes)] == CONTEXT and (not alone or len(ls) == 2 + len(notes))):
+        raise ValueError("not a symbol of a fixture common module")
+    return re.fullmatch(r"(\w+) <(.*?)>\*? (.+?)\*?", ls[0]).groups()  # type: ignore[union-attr]
 
 
 def described(a: Answer) -> bool:
@@ -928,7 +949,7 @@ def described(a: Answer) -> bool:
     text, arg, kind, about, back, result = DOC
     ls = [plain(x).strip() for x in after(a)]
     args = [re.fullmatch(r"\[(\w+)\] <(.*?)> \W+ (.+)", x) for x in ls[1:]]
-    return (symbol(a) == ("Function", TYPE_EN[back], f"Пересчитать([{arg}])") and ls.count(text) == 1 and [x.groups() for x in args if x] == [(arg, TYPE_EN[kind], about)]
+    return (symbol(a, False) == ("Function", TYPE_EN[back], f"Пересчитать([{arg}])") and ls.count(text) == 1 and [x.groups() for x in args if x] == [(arg, TYPE_EN[kind], about)]
             and [x.split(": ", 1)[1] for x in ls[1:] if ": " in x and not x.startswith("[")] == [result])
 
 
@@ -1191,7 +1212,7 @@ def data_sets(a: Answer) -> bool:
     """The list of data sets of the fixture schema."""
     sets = ET.fromstring(m.SCHEMA_XML.encode("utf-8")).findall(DCS_NS + "dataSet")
     rs, f = one(a), fields(a)
-    return (title(a)[-1] == "dataSet" and f["Address"].strip("`") == SCHEMA + "#/dataSets" and stated(a, True) == [len(rs), len(rs), 0] and len(rs) == len(sets)
+    return (title(a)[-1] == "dataSet" and f["Address"].strip("`") == SCHEMA + "#/dataSets" and stated(a, True) == [ints(f[k])[0] for k in ("Items", "Page items", "Offset")] == [len(rs), len(rs), 0] and len(rs) == len(sets)
             and all([r["Name"], r["Address"], r["Note"]] == [x.findtext(DCS_NS + "name"), f"{SCHEMA}#/dataSets/{x.findtext(DCS_NS + 'name')}", ""]
                     and r["Kind"].endswith(x.get("{http://www.w3.org/2001/XMLSchema-instance}type")) for r, x in zip(rs, sets)) and bool(re.fullmatch(r"[0-9a-f]{8,}", f["Hash"].strip("`"))))
 
@@ -1215,7 +1236,8 @@ def dynamic_list(a: Answer) -> bool:
     values = {r["Property"]: r["Value"] for r in props}
     return (title(a)[-1] == addr and fields(a)["Address"].strip("`") == addr and all(r["Address"].startswith(addr + "#/") and r["Count"].isdigit() and r["Section"] for r in counts)
             and len({r["Address"] for r in counts}) == len({r["Section"] for r in counts}) == len(counts) > 1
-            and all(int(r["Count"]) > 0 for r in counts if any(x["Address"].startswith(r["Address"] + "/") for x in counts)) and len(values) == len(props) and all(values) and stated(a, True) == [len(props), len(props), 0]
+            and [r["Count"] for r in counts] == [str(int(r["Address"].endswith("#/listSettings"))) for r in counts]  # the fixture's list declares no field, parameter or setting item: one settings object, all else empty
+            and len(values) == len(props) and all(values) and stated(a, True) == [ints(fields(a)[k])[0] for k in ("Aggregate items", "Page items", "Offset")] == [len(props), len(props), 0]
             and holds(values, {"customQuery": "true", "mainTable": main}) and ints(values["queryText"])[:1] == [len(query)] and inline([values["queryText"]]) == [addr + "#/queryText"])  # type: ignore[arg-type]
 
 
@@ -1263,10 +1285,10 @@ def pointed(key: str, line: int, at_: int, size: int, description: str) -> bool:
             and bool(re.fullmatch(r"[&#]?\w(.*[\w)\"'])?", piece)) and piece.count("(") == piece.count(")") and piece.count('"') % 2 == 0 and (not names or piece in names))
 
 
-def listed(a: Answer, want: list[list[Any]]) -> bool:
-    """A problem list that is exactly these problems, counted, with no page marks."""
+def listed(a: Answer, want: list[list[Any]], whole: Answer) -> bool:
+    """A problem list that is exactly these problems, each a whole row of the complete list, counted, with no page marks."""
     rs = one(a)
-    return exactly([issue(r) for r in rs], want, ordered=False) and all(sound(r) for r in rs) and stated(a, True) == [len(want)] and quotes(a) == []
+    return exactly([issue(r) for r in rs], want, ordered=False) and all(sound(r) for r in rs) and part(rs, one(whole)) and stated(a, True) == ints(fields(a)["Found"]) == [len(want)] and quotes(a) == []
 
 
 def of_object(a: Answer, b: Answer, fqn: str, module: str = "", missing: list[str] = [], whole: bool = False) -> bool:
@@ -1278,7 +1300,7 @@ def of_object(a: Answer, b: Answer, fqn: str, module: str = "", missing: list[st
         mine = lambda r: (r["Location"] == place and not r["fqn"] + r["moduleType"] + r["Line"]) or (r["Location"].startswith(place + ".") and r["fqn"] == fqn and bool(r["moduleType"]))  # noqa: E731
     rs = one(a)
     return (all(mine(r) and sound(r) for r in rs) and exactly(rs, [dict(x) for x in dict.fromkeys(tuple(r.items()) for r in rs)])
-            and part([r for r in one(b) if mine(r)], rs) and any(not mine(r) for r in one(b)) and (not whole or len(one(b)) == n(b) and exactly(rs, [r for r in one(b) if mine(r)])) and [issue(r) for r in rs].count(UNDEFINED) == 1 and stated(a, True) == [len(rs)]
+            and part([r for r in one(b) if mine(r)], rs) and any(not mine(r) for r in one(b)) and (not whole or len(one(b)) == n(b) and exactly(rs, [r for r in one(b) if mine(r)])) and [issue(r) for r in rs].count(UNDEFINED) == 1 and stated(a, True) == ints(fields(a)["Found"]) == [len(rs)]
             and [re.findall(r"[^\W\d]\w*\.\w+", q) for q in quotes(a)] == ([missing] if missing else []))
 
 
@@ -1306,7 +1328,7 @@ def with_places(a: Answer, b: Answer, c: Answer) -> bool:
     (flag,) = [k for k in added if k not in ("Offset", "Length")]
     placed = lambda r: pointed(f'{r["fqn"]} {r["moduleType"]}', int(r["Line"]), int(r["Offset"]), int(r["Length"]), r["Description"]) if r["Line"] else r["Offset"] == r["Length"] == ""  # noqa: E731
     known_ = [[p["message"], p["objectPresentation"], str(p.get("line", "")), str(p.get("offset", "")), str(p.get("length", "")), str(p["hasDocumentation"]).lower()] for p in c.d["problems"]]
-    return (set(added) > {"Offset", "Length"} and [{k: v for k, v in r.items() if k not in added} for r in ra] == rb and all(sound(r) and placed(r) for r in ra)
+    return (set(added) > {"Offset", "Length"} and "doc" in flag.lower() and [{k: v for k, v in r.items() if k not in added} for r in ra] == rb and all(sound(r) and placed(r) for r in ra)
             and exactly([[r["Description"], r["Location"], r["Line"], r["Offset"], r["Length"], r[flag]] for r in ra], known_, ordered=False)
             and len({bool(r["Line"]) for r in ra}) == 2 and stated(a, True) == stated(b, True) == [len(rb)] and quotes(a) == quotes(b) == [])
 
@@ -1348,7 +1370,8 @@ def by_check(a: Answer, b: Answer, whole: bool = False) -> bool:
 def top_groups(a: Answer, b: Answer, top: int) -> bool:
     """The first groups of the whole summary by check, the rest folded: the same total and number of groups."""
     (na, (ta, ca, pa)), (nb, (tb, cb, _)) = check_groups(a), check_groups(b)
-    return sliced(na, nb, 0, top) and [ta, ca, pa] == [tb, cb, top]
+    folded = lambda x: [re.sub(r"\d+", "#", r["Check code"]) for r in one(x) if r["Check code"].startswith("*")]  # noqa: E731  (what the numbers of the folded row are)
+    return sliced(na, nb, 0, top) and [ta, ca, pa] == [tb, cb, top] and (not folded(b) or folded(a) == folded(b))
 
 
 def check_card(a: Answer, c: Answer, check: str) -> bool:
@@ -1359,7 +1382,8 @@ def check_card(a: Answer, c: Answer, check: str) -> bool:
     (known_,) = [x for x in checks(c) if x["checkId"] == check]
     standard, linked = urls(props.get("1C Standard", "")), urls("\n".join(prose(a)))
     classes = [x for x in blocks(a, raw=True) if len(x) == 1 and re.fullmatch(re.escape(known_["contributorId"]) + r"(\.\w+)+", x[0].strip())]
-    return (title(a) == [check] and [props[k] for k in ("Check ID", "Title", "Severity", "Type")] == [check, known_["title"], known_["defaultSeverity"], known_["type"]] and known_["hasDocumentation"] is True
+    return (title(a) == [check] and [props[k] for k in ("Check ID", "Title", "Severity", "Type", "Default State")] == [check, known_["title"], known_["defaultSeverity"], known_["type"], ["Disabled", "Enabled"][known_["defaultEnabled"]]]
+            and known_["hasDocumentation"] is True
             and len(props) == len(rs) > 4 and all(props.values()) and len(outline(a)) > 2 and len(content(a)) > 2 and bool(standard) and set(standard) <= set(linked) and len(classes) == 1)
 
 
@@ -1389,7 +1413,7 @@ def profiles(a: Answer) -> bool:
     """The check profiles of the project: named records, none twice, exactly one active and it is the profile the answer names; no check is customized in the fixture."""
     d, ps = a.d, a.d["profiles"]
     return (holds(d, {"success": True, "action": "profiles", "project": DEMO}) and [p["name"] for p in ps if p["active"] is True] == [d["activeProfile"]] == [d["profile"]] and len({p["name"] for p in ps}) == len(ps)
-            and all(set(p) == {"name", "active", "customizedChecks"} and isinstance(p["name"], str) and p["name"] and type(p["active"]) is bool and p["customizedChecks"] == 0 for p in ps))
+            and all(set(p) == {"name", "active", "customizedChecks"} and isinstance(p["name"], str) and p["name"] and type(p["active"]) is bool and type(p["customizedChecks"]) is int and p["customizedChecks"] == 0 for p in ps))
 
 
 def task_markers() -> list[Row]:
@@ -1488,23 +1512,33 @@ def detailed(a: Answer, b: Answer, other: Answer, russian: bool = False) -> bool
         return False
     mine, theirs = ([(x[0], *member(x[1])) for _, _, members in doc_tree(d)[2] for x in members] for d in (a, other))
     pairs = set()
-    for (name, params, returns, text), (_, params2, returns2, _) in zip(mine, theirs):
+    for (name, params, returns, text), (_, params2, returns2, text2) in zip(mine, theirs):
         words = [x for p in params for x in p[:2]] + (returns or "").split(" | ") + text
-        if (len({p[0] for p in params}) != len(params) or len(text) != ("/" in name) or [p[2] for p in params] != [p[2] for p in params2] or (returns is None) != (returns2 is None)
+        if (len({p[0] for p in params}) != len(params) or len(text) != ("/" in name) or [p[2] for p in params] != [p[2] for p in params2] or [returns is None, len((returns or "").split(" | "))] != [returns2 is None, len((returns2 or "").split(" | "))]
                 or (russian and not all(re.search("[А-Яа-яЁё]", x) for x in words if x))):
             return False
-        pairs |= {(x, y) for p, q in zip(params, params2) for x, y in zip(p[:2], q[:2])} | set(zip((returns or "").split(" | "), (returns2 or "").split(" | ")))
+        pairs |= {(x, y) for p, q in zip(params, params2) for x, y in zip(p[:2], q[:2])} | set(zip((returns or "").split(" | "), (returns2 or "").split(" | "))) | {(" ".join(text), " ".join(text2))}
+    for x, y in zip(got[1][1:], brief_[1]):  # the facts of the type: the same, but a type name, which answers its English one
+        if x != y and not (russian and x.split(":** ")[0] == y.split(":** ")[0] and pairs.add((x, y)) is None):
+            return False
     return (len(mine) == len(theirs) and len({x for x, _ in pairs}) == len({y for _, y in pairs}) == len(pairs) and len(got[1]) == len(brief_[1]) + 1 and not got[1][0].startswith(("*", "-", "#"))
             and (bool(re.search("[А-Яа-яЁё]", got[1][0])) if russian else got[1][1:] == brief_[1]) and any(m_[1] for m_ in mine) and any(m_[2] for m_ in mine))
 
 
 def guide_params(a: Answer, tool: str, passed: dict[str, Any], required: list[str]) -> bool:
-    """A tool guide: titled with the tool."""
+    """A tool guide: titled with the tool, its table of parameters exactly the ones this scan passes, of their types, required exactly where this scan must pass them."""
     rs, hs = one(a, 0), heads(a.text)
     by = {r["Parameter"]: (r["Required"] == "yes", r["Type"].split()[0]) for r in rs}
     json_type = {str: "string", int: "integer", bool: "boolean", list: "array", dict: "object"}
     return ([x[:2] for x in hs[:1]] == [(1, tool)] and len(by) == len(rs) and all(r["Description"] for r in rs) and sum(x.startswith("|") for x in chapter(a.text, hs[1][1])) == len(rs) + 2
-            and all(by[k][1] == json_type[type(v)] for k, v in passed.items()) and all(by[k][0] for k in required) and len(chapter(a.text, hs[2][1])) > 1)
+            and all(by[k][1] == json_type[type(v)] for k, v in passed.items()) and set(by) == {*passed, *required} and {k for k, v in by.items() if v[0]} == set(required))
+
+
+def guide_default(a: Answer, c: Answer) -> bool:
+    """The default view of a guide: the full guide c, or its text up to its topics and then one row per topic with its selector."""
+    core, _, rest = a.text.partition("\n\n| Topic |")
+    topics = [{"Topic": x[1], "Fetch with": "section=#" + x[2]} for x in heads(c.text)[len(heads(core)):] if x[0] == 2]
+    return a.text == c.text or (bool(rest) and c.text.startswith(core) and tables(a)[-1][1] == topics)
 
 
 def guide_summary(a: Answer, b: Answer) -> bool:
@@ -1513,7 +1547,7 @@ def guide_summary(a: Answer, b: Answer) -> bool:
     core = [{"Section": title, "Anchor": "#" + anchor} for level, title, anchor, _ in hb if level == 2]
     topics = [{"Section": r["Topic"], "Anchor": "#" + r["Fetch with"].split("section=#", 1)[1]} for r in tables(b)[-1][1]]
     found = tables(a)
-    return (len(found) == 2 and found[0] == tables(b)[0] and exactly(found[1][1], core + topics) and len(topics) > 1 < len(core) and [x[:2] for x in ha[:2]] == [x[:2] for x in hb[:2]] and len(ha) == 3
+    return (len(found) == 2 and found[0] == tables(b)[0] and exactly(found[1][1], core + topics) and not blocks(a) and len(lines(a.text.rsplit("|\n", 1)[-1])) <= 1 and len(topics) > 1 < len(core) and [x[:2] for x in ha[:2]] == [x[:2] for x in hb[:2]] and len(ha) == 3
             and lines("\n".join(a.text.split("\n")[:ha[2][3]])) == lines("\n".join(b.text.split("\n")[:[x for x in hb if x[0] == 2][1][3]])))
 
 
@@ -1532,6 +1566,7 @@ def guide_hits(a: Answer, b: Answer, word: str) -> bool:
 # --- the server: history and activity ---
 
 RECORD = {"timestampMs": int, "method": str, "tool": str, "durationMs": int, "status": str, "interrupted": bool, "requestChars": int, "responseChars": int}
+BODY_CAP = 20000  # McpCallHistory.MAX_PAYLOAD_CHARS: a longer body keeps its first 20000 characters
 HIDDEN = ("set_infobase_credentials", "create_infobase", "git", "ask_workmate")  # tools whose bodies the server never stores
 STAT = ("tool", "calls", "sharePercent", "totalDurationMs", "avgDurationMs", "requestChars", "requestWords", "responseChars", "responseWords", "approxTokens", "approxTokensDisplay", "contextWeight", "errorCount")
 
@@ -1557,14 +1592,23 @@ def newest(a: Answer, b: Answer, *changed: str, added: tuple = ()) -> bool:
 
 
 def later(a: Answer, b: Answer, keep: Callable[[dict], bool]) -> bool:
-    """A history a taken after the whole history b."""
+    """A history a taken after the whole history b: every record of b it keeps that the buffer still holds (the oldest ones leave it past its size), newest first, as far as a and b show them."""
     got, was = history(a), history(b)
-    start = was[0]["timestampMs"]
-    old, mine = [r for r in was if keep(r) and r["timestampMs"] < start], [r for r in got if r["timestampMs"] < start]
-    both = min(len(old), len(mine))
-    complete = b.d["matched"] == len(was) and a.d["matched"] == len(got) and a.d["totalRecorded"] <= a.d["bufferSize"]
-    return (all(keep(r) for r in got) and old[:both] == mine[:both] and (not complete or len(old) == len(mine) and part([r for r in was if keep(r) and r["timestampMs"] == start], got))
+    start, floor = was[0]["timestampMs"], was[-1]["timestampMs"] if b.d["matched"] > len(was) else -1  # what b does not show is not compared
+    gone = max(0, a.d["totalRecorded"] - a.d["bufferSize"] - (b.d["totalRecorded"] - len(was)))  # the oldest records b shows that the buffer no longer holds
+    old, mine = [r for r in was[:max(0, len(was) - gone)] if keep(r) and r["timestampMs"] < start], [r for r in got if floor <= r["timestampMs"] < start]
+    complete = a.d["matched"] == len(got)
+    return (all(keep(r) for r in got) and (old == mine if complete else old[:len(mine)] == mine) and (not complete or gone or part([r for r in was if keep(r) and r["timestampMs"] == start], got))
             and a.d["totalRecorded"] >= b.d["totalRecorded"] and same_but(a, b, "records", "totalRecorded", "matched", "returned"))
+
+
+def tallied(a: Answer, b: Answer, c: Answer) -> bool:
+    """The failures history a holds between the whole history b and the history with statistics c are, per tool, the errors c counts less the failures of b: all of them when c was asked before a."""
+    mine = Counter(r["tool"] for r in history(a) if r["status"] == "error" and history(b)[0]["timestampMs"] < r["timestampMs"] <= history(c)[0]["timestampMs"])
+    theirs = Counter({r["tool"]: r["errorCount"] for r in c.d["stats"]["rows"]}) - Counter(r["tool"] for r in history(b) if r["status"] == "error")
+    held = c.d["totalRecorded"] <= c.d["bufferSize"] and a.d["totalRecorded"] - a.d["bufferSize"] <= b.d["totalRecorded"]  # c counts every record and a lost none newer than b
+    exact = c.d["totalRecorded"] < a.d["totalRecorded"] and b.d["matched"] == len(history(b)) and a.d["matched"] == len(history(a))
+    return not held or (mine == theirs if exact else not mine - theirs)
 
 
 def nothing(a: Answer, b: Answer, keep: Callable[[dict], bool]) -> bool:
@@ -1575,10 +1619,10 @@ def nothing(a: Answer, b: Answer, keep: Callable[[dict], bool]) -> bool:
 def body(text: str, size: int) -> dict[str, Any] | None:
     """The JSON-RPC message of a recorded body of the stated size; None when the server cut it, and then the size is the kept part plus the omitted characters."""
     cut = re.fullmatch(r"(.*)\.\.\.\[truncated\] \((\d+) chars omitted\)", text, re.S)
-    if size != len((cut[1] if cut else text).encode("utf-16-le")) // 2 + int(cut[2] if cut else 0):
+    if size != len((cut[1] if cut else text).encode("utf-16-le")) // 2 + int(cut[2] if cut else 0) or cut and len(cut[1].encode("utf-16-le")) // 2 != BODY_CAP:
         raise ValueError("the stated size is not the size of the body")
     message = None if cut else json.loads(text)
-    if message and message["jsonrpc"] != "2.0":
+    if message is not None and message.get("jsonrpc") != "2.0":
         raise ValueError("not a JSON-RPC message")
     return message
 
@@ -1595,14 +1639,20 @@ def bodies(a: Answer, b: Answer) -> bool:
     return newest(a, b)
 
 
-def statistics(a: Answer, b: Answer) -> bool:
-    """History with statistics: one row per tool whose derived figures follow from its counts (share of calls, average duration, a token per four characters, weight)."""
+def statistics(a: Answer, b: Answer, c: Answer) -> bool:
+    """History with statistics: one row per tool whose derived figures follow from its counts (share of calls, average duration, a token per four characters, weight);
+    while the buffer has lost nothing, a row holds at least the calls, errors, time and characters of its tool in the earlier whole history c."""
     s, total = a.d["stats"], a.d["matched"]
     rows_, chars = s["rows"], sum(r["responseChars"] for r in s["rows"])
+    by, was, keys = {r["tool"]: r for r in rows_}, {}, ("calls", "errorCount", "totalDurationMs", "requestChars", "responseChars")
+    for r in history(c):
+        was[r["tool"]] = [x + y for x, y in zip(was.get(r["tool"], [0] * 5), (1, r["status"] == "error", r["durationMs"], r["requestChars"], r["responseChars"]))]
+    if a.d["totalRecorded"] <= a.d["bufferSize"] and not all(t in by and all(by[t][k] >= x for k, x in zip(keys, v)) for t, v in was.items()):
+        return False
     for r in rows_:
         if (set(r) != set(STAT) or not r["tool"] or not all(type(r[k]) is int and r[k] >= 0 for k in STAT if k not in ("tool", "sharePercent", "approxTokensDisplay")) or not 0 < r["calls"] >= r["errorCount"]
                 or abs(r["sharePercent"] - r["calls"] * 100.0 / total) > 1e-9 or r["avgDurationMs"] != int(r["totalDurationMs"] / r["calls"] + 0.5) or r["approxTokens"] != r["responseChars"] // 4
-                or r["approxTokensDisplay"] != f"~{r['approxTokens']}" or r["contextWeight"] != r["responseChars"] + r["approxTokens"]):
+                or r["approxTokensDisplay"] != f"~{r['approxTokens']}" or r["contextWeight"] != r["responseChars"] + r["approxTokens"] or r["tool"] not in HIDDEN and [r[k] > 0 for k in STAT[5:9]] != [r["requestChars"] > 0] * 2 + [r["responseChars"] > 0] * 2):  # words come from the stored bodies
             return False
     return (set(s) == {"summary", "rows", "top3"} and rows_ == sorted(rows_, key=lambda r: (-r["contextWeight"], -r["calls"], r["tool"])) and len({r["tool"] for r in rows_}) == len(rows_) and s["top3"] == rows_[:3]
             and s["summary"] == {"totalCalls": total, "totalOutputChars": chars, "approxTotalTokens": chars // 4, "approxTotalTokensDisplay": f"~{chars // 4}", "totalErrors": sum(r["errorCount"] for r in rows_)}
@@ -1622,17 +1672,17 @@ def threads(a: Answer) -> list[dict[str, Any]]:
             and [gate["activeTransactions"], gate["waitingServiceOperations"]] == [len(d["transactions"]), len(d["waitingServiceOperations"])]):
         raise ValueError("not a BM activity answer")
     out = [d[k] for k in ("uiThread",) if k in d] + [gate[k] for k in ("serviceOperationRunner",) if k in gate] + [t["thread"] for t in d["transactions"] + d["waitingServiceOperations"]] + d["blockedOnGate"]
-    if not all(set(t) - {"job", "cpuMsInSample", "stackChangedInSample", "waitingOn"} == {"name", "id", "state", "topFrames"} and isinstance(t["name"], str) and type(t["id"]) is int and isinstance(t["state"], str)
+    if not all(set(t) - {"job", "cpuMsInSample", "stackChangedInSample", "waitingOn"} == {"name", "id", "state", "topFrames"} and isinstance(t["name"], str) and type(t["id"]) is int and isinstance(t["state"], str) and t["state"]
                and isinstance(t["topFrames"], list) and all(isinstance(f, str) and re.fullmatch(r"\S+", f) for f in t["topFrames"]) for t in out):
         raise ValueError("not a thread record")
     return out
 
 
 def activity(a: Answer, b: Answer, most: int | None = None) -> bool:
-    """Two sound BM activity answers with the same keys about the same UI thread (or none in both)."""
+    """Two sound BM activity answers with the same keys about the same UI thread (or none in both), which has a stack; with `most`, the top of the stack of b, which an idle UI thread keeps."""
     ui, was = a.d.get("uiThread"), b.d.get("uiThread")
-    return (set(a.d) == set(b.d) and threads(b) is not None and [(t["name"], t["id"]) for t in (ui,) if t] == [(t["name"], t["id"]) for t in (was,) if t]
-            and (most is None or all(len(t["topFrames"]) <= most for t in threads(a)) and (not ui or not was or len(ui["topFrames"]) == min(most, len(was["topFrames"])))))
+    return (set(a.d) == set(b.d) and threads(b) is not None and [(t["name"], t["id"], bool(t["topFrames"])) for t in (ui,) if t] == [(t["name"], t["id"], True) for t in (was,) if t]
+            and (most is None or all(len(t["topFrames"]) <= most for t in threads(a)) and (not ui or ui["topFrames"] == was["topFrames"][:most])))
 
 
 # --- the fixture: logs ---
@@ -1687,7 +1737,8 @@ def occurrences(a: Answer, indexed: Callable[[Row, str], bool] = lambda row, sta
     """Rows of an events answer without the occurrence id, after its header is checked against the fixture."""
     f, got, pool = fields(a), one(a, none=True), [x for x in tj_rows() if indexed(*x)]
     ids = [r.pop("occurrenceId") for r in got]
-    if (len(set(ids)) != len(ids) or not all(re.fullmatch(r"[0-9a-f]{24}", x) for x in ids) or ints(f["Files"]) != [1, len(tj_rows()), len(pool), 0, 0] or ints(f["Occurrences"]) != (shown or [len(got)])
+    hosts = [", ".join(sorted(set(x))) for x in zip(*[(r["Process"], re.search(r"p:processName=([^,}]*)", r["All properties / provenance"])[1]) for r, _ in tj_rows()])]  # type: ignore[index]
+    if (len(set(ids)) != len(ids) or not all(re.fullmatch(r"[0-9a-f]{24}", x) for x in ids) or ints(f["Files"]) != [1, len(tj_rows()), len(pool), 0, 0] or ints(f["Occurrences"]) != (shown or [len(got)]) or re.findall(r"\[([^\]]*)\]", plain(f["Processes"])) != hosts
             or re.findall(r"\d{4}-\d\d-\d\dT[\d:.]+\d", f["Time span"]) != [min(s for _, s in pool), max(r["End time"] for r, _ in pool)]):
         raise ValueError("the header or the ids disagree with the fixture log")
     return got
@@ -1757,7 +1808,7 @@ def preview(a: Answer) -> dict[str, Any]:
             and [r["Element"] for r in rs] == elements and all(len(r) == 3 and all(r.values()) for r in rs) and all(re.fullmatch(r"\[[^\]]+\]\(https?://\S+\)", x) for x in facts["Sources"])):
         raise ValueError("the preview disagrees with itself")
     timed = [t[0][2] for t in tests if t[-1][0] == "ge"]
-    return {"foreign": [ET.tostring(e) for e in root[:at_]], "attrs": dict(log.attrib), "events": names, "more": names[len(facts["Events"].split(", ")):], "infobase": "".join(bases), "timed": timed,
+    return {"foreign": [ET.tostring(e) for e in root[:at_]], "attrs": dict(log.attrib), "kept": [ET.tostring(e) for e in log if tag(e) != "event"], "events": names, "more": names[len(facts["Events"].split(", ")):], "infobase": "".join(bases), "timed": timed,
             "cut": int("".join(cuts) or 0), "extra": extra, "rows": {r["Element"]: r for r in rs}, "text": text[:cut], "profile": profile, "facts": facts}
 
 

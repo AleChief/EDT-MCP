@@ -9,7 +9,9 @@ with a baseline: the `master` commit a pull request is merged onto, or a publish
   longer written, a Java error shown to the user, a call that hangs) appears in a tool the baseline already had;
 - the reference configuration does not load, so almost nothing could be checked;
 - a part of an answer (a JSON field, a front matter key, a section, a table column) disappeared from every answer;
-- the server does not start, stops answering, or crashes.
+- the server does not start, stops answering, or crashes;
+- a broken tool schema or outputSchema key, garbled text, a stack trace, a read answering differently the second time,
+  a missing required parameter or a value of the wrong type that is not refused by the parameter's name.
 
 Answers that only got longer or reworded are not problems. They are listed in the report for a person to read.
 

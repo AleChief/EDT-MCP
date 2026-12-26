@@ -929,23 +929,29 @@ class Effects(unittest.TestCase):
         meta = "- Configuration - Common modules - commonModules\n"
         apart = "\n### Covered by a type set\n\n- EventSubscription.S - source DefinedType.T - event OnWrite\n"
         b = md(head(3) + meta + f"\n### BSL code\n\n- {CALLS} Module [Line 2; Line 6]\n" + apart)
-        self.assertTrue(run("find_references", "scope", md(head(1) + meta + apart), b))
+        narrowed = lambda k: f"# References to {PRICES}\n\n**Metadata references found:** {k}\n\n"  # noqa: E731
+        self.assertTrue(run("find_references", "scope", md(narrowed(1) + meta + apart), b))
+        self.assertFalse(run("find_references", "scope", md(head(1) + meta + apart), b), "the count of the metadata references labelled as the total")
         self.assertFalse(run("find_references", "scope", b, b))
-        self.assertFalse(run("find_references", "scope", md(head(0) + apart), b), "no reference at all")
+        self.assertFalse(run("find_references", "scope", md(narrowed(0) + apart), b), "no reference at all")
         self.assertFalse(run("find_references", "scope", md(head(3) + meta + apart), b), "the total of the whole answer")
-        self.assertFalse(run("find_references", "scope", md(head(1) + meta), b), "the list that is not references is lost")
+        self.assertFalse(run("find_references", "scope", md(narrowed(1) + meta), b), "the list that is not references is lost")
 
     def test_a_page_of_events_keeps_the_total_and_the_ids_of_the_whole_log(self) -> None:
         from scanner.expect import tj_rows
         events = [{"occurrenceId": "%024x" % i, **r} for i, (r, _) in enumerate(tj_rows())]
         k = len(events)
-        head = f"Files: 1; events read: {k}; events indexed: {k}; rejected: 0; incomplete-tail: 0.\n\nTime span: {min(s for _, s in tj_rows())} → {max(r['End time'] for r in events)}.\n\n"
+        names = lambda key: ", ".join(sorted({r["Process"] if key == "process" else r["All properties / provenance"].split("p:processName=")[1].split(",")[0] for r in events}))  # noqa: E731
+        span = f"Files: 1; events read: {k}; events indexed: {k}; rejected: 0; incomplete-tail: 0.\n\nTime span: {min(s for _, s in tj_rows())} → {max(r['End time'] for r in events)}.\n\n"
+        head = span + f"Processes: \\[{names('process')}\\]; IB not recorded; p:processName: \\[{names('name')}\\] (infobase names for server processes).\n\n"
         b = md(head + f"Occurrences: {k}\n\n" + table(events))
         page = lambda said, rs: md(head + said + "\n\n" + table(rs))
         self.assertTrue(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", events[:2]), b))
         self.assertFalse(run("get_tech_log", "limit", page("Occurrences: 2 (showing 1-2 of 2)", events[:2]), b), "the page counted as the whole log")
         self.assertFalse(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", [{**events[0], "occurrenceId": "f" * 24}, events[1]]), b), "an id the whole answer does not give")
         self.assertFalse(run("get_tech_log", "limit", page(f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)", [{**events[0], "User": "Other"}, events[1]]), b), "a changed cell")
+        other = md(span + "Processes: \\[ragent\\]; IB not recorded; p:processName: \\[Other\\] (infobase names for server processes).\n\n" + f"Occurrences: {k} (showing 1-2 of {k}; next page: offset=2)\n\n" + table(events[:2]))
+        self.assertFalse(run("get_tech_log", "limit", other, b), "a header that names processes the log does not have")
 
     def test_an_answer_with_an_error_passes_no_parameter_check(self) -> None:
         from scanner import expect as x, model as m
@@ -997,12 +1003,13 @@ class Effects(unittest.TestCase):
         row = lambda tool, calls, k: {"tool": tool, "calls": calls, "sharePercent": calls * 100.0 / k, "totalDurationMs": 4 * calls, "avgDurationMs": 4, "requestChars": 10 * calls, "requestWords": calls, "responseChars": 40 * calls,
                                       "responseWords": calls, "approxTokens": 10 * calls, "approxTokensDisplay": f"~{10 * calls}", "contextWeight": 50 * calls, "errorCount": 0}
         stats = lambda rows, k: {"rows": rows, "top3": rows[:3], "summary": {"totalCalls": k, "totalOutputChars": 40 * k, "approxTotalTokens": 10 * k, "approxTotalTokensDisplay": f"~{10 * k}", "totalErrors": 0}}
-        b, ok = hist(rec("a", 1), 2), stats([row("a", 2, 3), row("b", 1, 3)], 3)
-        self.assertTrue(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=ok), b))
-        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3), b), "a counter grew, no stats")
-        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=stats([row("b", 1, 1)], 1)), b), "stats of the page only")
-        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "summary": {**ok["summary"], "totalCalls": 5}}), b), "a summary that is not the sum of the rows")
-        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "rows": ok["rows"][::-1]}), b), "rows out of the order of weight")
+        b, ok, was = hist(rec("a", 1), 2), stats([row("a", 2, 3), row("b", 1, 3)], 3), hist(rec("a", 1), 1)
+        self.assertTrue(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=ok), b, was))
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3), b, was), "a counter grew, no stats")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=stats([row("b", 1, 1)], 1)), b, was), "stats of the page only")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "summary": {**ok["summary"], "totalCalls": 5}}), b, was), "a summary that is not the sum of the rows")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats={**ok, "rows": ok["rows"][::-1]}), b, was), "rows out of the order of weight")
+        self.assertFalse(run("get_mcp_history", "includeStats", hist(rec("b", 2), 3, stats=ok), b, hist(rec("c", 1), 1)), "a tool of the earlier history is not counted")
 
     def test_a_cut_or_damaged_png_is_not_a_picture(self) -> None:
         import struct
@@ -1098,9 +1105,11 @@ class Effects(unittest.TestCase):
         self.assertTrue(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], 13), b))
         self.assertFalse(run("manage_tech_log", "historyHours", preview("db", ["SDBL", "EXCP"], note='<!-- history="13" -->'), b), "13 only in a comment")
         self.assertFalse(run("manage_tech_log", "historyHours", preview("db", ["SDBL"], 13), b), "an event lost on the way")
-        self.assertTrue(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"]), b))
-        self.assertFalse(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"], config=["EXCP"]), b), "lock events named outside the capture")
-        self.assertFalse(run("manage_tech_log", "profile", preview("db", ["TLOCK", "TTIMEOUT"]), b), "the reference of another profile")
+        entry = md(card("locks", "TLOCK, TTIMEOUT"))
+        self.assertTrue(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"]), b, entry))
+        self.assertFalse(run("manage_tech_log", "profile", preview("locks", ["TLOCK", "TTIMEOUT"], config=["EXCP"]), b, entry), "lock events named outside the capture")
+        self.assertFalse(run("manage_tech_log", "profile", preview("db", ["TLOCK", "TTIMEOUT"]), b, entry), "the reference of another profile")
+        self.assertFalse(run("manage_tech_log", "profile", preview("locks", ["TLOCK"]), b, entry), "a configuration that is not the one the reference entry of the profile gives")
 
 
 if __name__ == "__main__":
