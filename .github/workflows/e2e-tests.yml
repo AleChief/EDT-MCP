@@ -731,7 +731,7 @@ jobs:
 
       - name: Stop EDT
         if: always()
-        run: kill "${edt_pid:-0}" 2>/dev/null || true
+        run: bash .github/scripts/stop-edt.sh "${edt_pid:-}"
 
   # ONE check for the whole gate, assembled after every shard has reported. The core shards and the dedicated semantic shard are separate
   # jobs, but the question a reader has is one question - "did the e2e suite pass?" - and the
