@@ -695,6 +695,19 @@ jobs:
             echo "(no EDT IDE log at $LOG)"
           fi
 
+      # The EDT started above and every JVM it starts run in the working copy.
+      - name: Report crashed JVMs
+        if: always()
+        run: bash .github/scripts/jvm-crashes.sh "$RUNNER_TEMP/jvm-crashes" "$GITHUB_WORKSPACE" /tmp
+
+      - name: Upload JVM crash reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: e2e-jvm-crashes-${{ inputs.edt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/jvm-crashes
+          if-no-files-found: ignore
+
       # Each shard only UPLOADS its report; the single combined check is published once, by the
       # report job below. Publishing per shard would have four jobs racing to write one check
       # name, and whichever finished last would decide what the PR says.
