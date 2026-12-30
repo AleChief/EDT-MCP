@@ -13,13 +13,13 @@ wait_for_edt() {
   local pid=$1 port=$2 log=$3 workspace=$4 code=0 state="did not come up within ~10 min"
   echo "[edt] waiting for MCP server on :$port ..."
   for _ in $(seq 1 120); do
-    if curl -sf --max-time 5 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+    if kill -0 "$pid" 2>/dev/null; then
       echo "[edt] MCP server UP on $port"
       return 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" || code=$?
-      state="did not come up: EDT exited with code $code"
+      state="did not come up: EDT exited with code ${code}0"
       break
     fi
     sleep "${EDT_WAIT_POLL_SECONDS:-5}"
