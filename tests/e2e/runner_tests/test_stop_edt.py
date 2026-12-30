@@ -189,6 +189,24 @@ class StopEdtTest(unittest.TestCase):
         self.assertRegex(out, r"^::warning::EDT could not be stopped: Permission denied; what EDT started may still run\n$")
         self.assertNotIn(str(self.scope), out, "no path of the runner in the job's log")
 
+    def test_a_wait_that_is_not_a_number_of_seconds_is_the_default(self):
+        for seconds in ("", "soon", "-1", "nan"):
+            with self.subTest(seconds=seconds):
+                shutil.rmtree(self.scope)
+                self.scope.mkdir()
+                (self.folder / "ready").unlink(missing_ok=True)
+                (self.folder / "pids").unlink(missing_ok=True)
+                self.start(Path(shutil.which("sleep")).read_bytes())
+                out = self.stop(str(self.scope), seconds=seconds)
+                self.assertEqual("[edt] stopping EDT\n[edt] stopped, nothing left running\n", out)
+                self.assertEqual("30\n", (self.scope / "stop").read_text(), "the request is left, with the default wait")
+                ran = self.folder / ("ran" + seconds)
+                ran.mkdir()
+                scope = subprocess.run([sys.executable, str(SCRIPT), "run", str(ran), "true"],
+                                       env=dict(os.environ, EDT_STOP_SECONDS=seconds), capture_output=True, text=True,
+                                       timeout=30)
+                self.assertEqual((0, ""), (scope.returncode, scope.stderr), "the scope reads the wait before it starts EDT")
+
     def test_the_launch_step_as_written_hands_its_scope_to_the_stop_step(self):
         """The launch lines of each workflow, run as written with stand-ins for xvfb-run and eclipse, then the stop step
         as written, in a fresh environment that holds only what the launch wrote to GITHUB_ENV."""
@@ -313,3 +331,27 @@ class HeldTest(unittest.TestCase):
         me = os.getpid()
         taken, _ = self.held({200: ("launcher", "me"), 300: ("sleep", 200)}, {200: me, 300: 200}, reaped_after_read={300})
         self.assertEqual({200: "launcher"}, taken)
+
+
+class ToTermTest(unittest.TestCase):
+    """Whom each poll of the shutdown sends TERM, over made-up tables and held trees."""
+
+    def test_a_jvm_that_is_held_only_at_a_later_poll_is_still_asked_first(self):
+        # The launcher ends between the table and the read: its JVM is the scope's child by then, so this poll holds
+        # neither. The JVM is asked at the next poll, when it is held, and never twice.
+        module, me, termed = scope_module(), os.getpid(), set()
+        polls = [({200: ("launcher", me), 300: ("java", 200)}, {}),
+                 ({300: ("java", me)}, {300: ("java", 1300)}),
+                 ({300: ("java", me)}, {300: ("java", 1300)})]
+        asked = []
+        for table, tree in polls:
+            pids = module.to_term(table, tree, termed)
+            termed.update(pids)
+            asked.append(pids)
+        self.assertEqual([[], [300], []], asked)
+
+    def test_without_a_jvm_everything_held_is_asked_once(self):
+        module, me = scope_module(), os.getpid()
+        table, tree = {200: ("sleep", me)}, {200: ("sleep", 1200)}
+        self.assertEqual([200], module.to_term(table, tree, set()))
+        self.assertEqual([], module.to_term(table, tree, {200}))
