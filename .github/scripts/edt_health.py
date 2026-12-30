@@ -26,8 +26,9 @@ _THREAD = re.compile(r'^"(?P<name>.*)" .*?\bcpu=(?P<cpu>[\d.]+)ms')
 
 
 def processes():
-    """Every running process by pid: its parent, its name, its threads and the processor seconds it has used. A
-    process that has exited and waits to be reaped is not one."""
+    """Every process by pid: its parent, its name, its threads, when it started, the processor seconds it has used and
+    those of the children it has reaped. A process that has exited and waits to be reaped is one too (`zombie`): the
+    time it used is in no other process's yet."""
     found = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -36,9 +37,8 @@ def processes():
         except (OSError, IndexError):
             continue  # it ended meanwhile
         fields = rest.split()
-        if fields[0] == "Z":
-            continue
         found[int(pid)] = {"parent": int(fields[1]), "name": name, "threads": int(fields[17]),
+                           "start": int(fields[19]), "zombie": fields[0] == "Z",
                            "cpu": (int(fields[11]) + int(fields[12])) / _TICKS,
                            "reaped": (int(fields[13]) + int(fields[14])) / _TICKS}
     return found
@@ -52,20 +52,34 @@ def below(root, all_processes):
     return tree
 
 
-def cores(before, after, seconds):
-    """How many cores each process of `after` used since `before`, with what its children that ended meanwhile used.
+def running(root, all_processes):
+    return root in all_processes and not all_processes[root]["zombie"]
 
-    A child that a process reaps adds all it ever used to the process's `reaped` time, so what such a child had used
-    by `before` is taken off again: only the time within the window counts, and only once."""
-    nothing = {"cpu": 0, "reaped": 0}
-    ended = {pid: process for pid, process in before.items() if pid not in after}
-    used = {}
-    for pid, process in after.items():
-        was = before.get(pid, nothing)
-        spent = process["cpu"] - was["cpu"] + process["reaped"] - was["reaped"]
-        spent -= sum(child["cpu"] + child["reaped"] for child in ended.values() if child["parent"] == pid)
-        used[pid] = max(spent, 0) / seconds
-    return used
+
+def same(pid, before, after):
+    """Whether `pid` is the same process in both snapshots, and not another one that got its pid."""
+    return pid in before and pid in after and before[pid]["start"] == after[pid]["start"]
+
+
+def cores(before, after, seconds):
+    """How many cores each process of `after` used itself since `before`. One that got the pid of another counts
+    from its start."""
+    return {pid: max(process["cpu"] - (before[pid]["cpu"] if same(pid, before, after) else 0), 0) / seconds
+            for pid, process in after.items()}
+
+
+def tree_cores(root, before, after, seconds):
+    """How many cores the processes below `root` used since `before`, those that started and ended meanwhile too.
+
+    Every processor second of the tree is at any moment in exactly one process of it: in its own time while it runs
+    or waits to be reaped, then in the reaped time of the process that reaped it. So the tree's use is the difference
+    of two sums over the tree, and no process has to be matched to another. A process that runs outside the tree by
+    `after` has left it, and is in neither sum; what it used before it left is not counted."""
+    now = below(root, after)
+    left = {pid for pid in after if pid not in set(now) and same(pid, before, after)}
+    then = [pid for pid in below(root, before) if pid not in left]
+    total = lambda pids, table: sum(table[pid]["cpu"] + table[pid]["reaped"] for pid in pids)  # noqa: E731
+    return max(total(now, after) - total(then, before), 0) / seconds
 
 
 def busiest(used, all_processes, floor=0.01):
@@ -86,7 +100,7 @@ def trace(root, path):
     """One line a sample: the time, the load average, the shares of processor time, the busiest processes."""
     now, load, all_processes = time.time(), machine(), processes()
     with open(path, "a", encoding="utf-8") as out:
-        while root in all_processes:
+        while running(root, all_processes):
             time.sleep(TRACE_SECONDS)
             was, before, earlier = now, load, all_processes
             now, load, all_processes = time.time(), machine(), processes()
@@ -141,17 +155,22 @@ def busy_threads(before, after, seconds):
 
 def measure(root, attempt, note=""):
     """(cores in use, cores by pid, the processes, seconds) of EDT's tree over IDLE_SECONDS; None when it does not run."""
-    started, before = time.time(), processes()
+    before = processes()
+    started = time.time()  # after the opening snapshot and before the closing one: a pause in either is in both
     time.sleep(IDLE_SECONDS)
-    seconds, after = time.time() - started, processes()
-    tree = below(root, after)
-    if not tree:
+    after = processes()
+    seconds = time.time() - started
+    if not running(root, after):
         print("[edt] nothing to measure: EDT is not running")
         return None
-    used = cores(before, {pid: after[pid] for pid in tree}, seconds)
-    total = sum(used.values())
+    used = cores(before, {pid: after[pid] for pid in below(root, after)}, seconds)
+    total = tree_cores(root, before, after, seconds)
+    shown = busiest(used, after)
+    ended = total - sum(used.values())
+    if ended >= 0.01:
+        shown.append("processes that ended meanwhile %.2f cores" % ended)
     print("[edt] %.2f cores in use with no call running (measurement %d%s): %s"
-          % (total, attempt, note, "; ".join(busiest(used, after)) or "nothing"), flush=True)
+          % (total, attempt, note, "; ".join(shown) or "nothing"), flush=True)
     return total, used, after, seconds
 
 
