@@ -42,7 +42,6 @@ import com.ditrix.edt.mcp.server.utils.BackgroundJobs.JobSnapshot;
 import com.ditrix.edt.mcp.server.utils.BackgroundJobs.TimeoutMessages;
 import com.ditrix.edt.mcp.server.utils.MetadataTypeUtils;
 import com.ditrix.edt.mcp.server.utils.MetadataTypeUtils.MetadataTypeInfo;
-import com.ditrix.edt.mcp.server.utils.ModuleTextIndex;
 import com.ditrix.edt.mcp.server.utils.Pagination;
 import com.ditrix.edt.mcp.server.utils.ProjectContext;
 import com.ditrix.edt.mcp.server.utils.RegexBudget;
@@ -55,12 +54,9 @@ import com.ditrix.edt.mcp.server.utils.TextTemplateSearch;
  * Full-text search across BSL modules, with optional bounded literal text-template search.
  * BSL supports plain text and regex search with context lines.
  * <p>
- * EDT's text index picks the modules that can hold the text ({@link ModuleTextIndex}) and only those are read;
- * {@code fullScan} reads every module, which is the only way to match a regex.
- * <p>
- * The search is a pure read, so it runs as a background job on a registry of its own ({@link SearchInCodeJobs}): when it finishes
+ * The scan is a pure read, so it runs as a background job on a registry of its own ({@link SearchInCodeJobs}): when it finishes
  * within {@code waitSeconds} the caller gets the ordinary markdown, otherwise a {@code jobId} to poll
- * with {@code get_job_status}. A cold full scan after EDT starts can exceed a client's own timeout.
+ * with {@code get_job_status}. A cold first scan after EDT starts can exceed a client's own timeout.
  */
 public class SearchInCodeTool implements IMcpTool
 {
@@ -71,9 +67,6 @@ public class SearchInCodeTool implements IMcpTool
     private static final String KEY_ALL_OF = "allOf"; //$NON-NLS-1$
     private static final int MAX_EXTRA_PATTERNS = 16;
     private static final String KEY_TEXT_TEMPLATES = "includeTextTemplates"; //$NON-NLS-1$
-    private static final String KEY_REGEX = "isRegex"; //$NON-NLS-1$
-    /** Input param: read every module instead of those EDT's text index names. */
-    private static final String KEY_FULL_SCAN = "fullScan"; //$NON-NLS-1$
 
     /** Input param: deprecated alias for the result limit. */
     private static final String KEY_MAX_RESULTS = "maxResults"; //$NON-NLS-1$
@@ -158,8 +151,7 @@ public class SearchInCodeTool implements IMcpTool
     @Override
     public String getDescription()
     {
-        return "Full-text search across BSL modules: literal by default, a regex only with isRegex=true and " //$NON-NLS-1$
-            + "fullScan=true together. Matching is textual and NOT ru/en " //$NON-NLS-1$
+        return "Literal/regex full-text search across BSL modules. Matching is textual and NOT ru/en " //$NON-NLS-1$
             + "dialect-aware, so a query in one BSL language will not find the other spelling - for a " //$NON-NLS-1$
             + "symbol's usages use find_references, for where it is defined use go_to_definition. " //$NON-NLS-1$
             + "Parameters and examples: get_tool_guide('search_in_code')."; //$NON-NLS-1$
@@ -178,10 +170,8 @@ public class SearchInCodeTool implements IMcpTool
                 + ", same flags). Only query hits count.") //$NON-NLS-1$
             .booleanProperty("caseSensitive", //$NON-NLS-1$
                 "Case-sensitive search. Default: false") //$NON-NLS-1$
-            .booleanProperty(KEY_REGEX,
-                "Treat query as a regular expression; requires fullScan=true. Default: false") //$NON-NLS-1$
-            .booleanProperty(KEY_FULL_SCAN,
-                "Read every module instead of asking EDT's text index; slow on a large project. Default: false") //$NON-NLS-1$
+            .booleanProperty("isRegex", //$NON-NLS-1$
+                "Treat query as a regular expression. Default: false") //$NON-NLS-1$
             .booleanProperty(KEY_TEXT_TEMPLATES,
                 "Include saved Template.txt text templates (default: false); requires isRegex=false. " //$NON-NLS-1$
                 + "Required for metadataType=commonTemplates. " //$NON-NLS-1$
@@ -245,8 +235,7 @@ public class SearchInCodeTool implements IMcpTool
         String projectName = JsonUtils.extractStringArgument(params, McpKeys.PROJECT_NAME);
         String query = JsonUtils.extractStringArgument(params, KEY_QUERY);
         boolean caseSensitive = JsonUtils.extractBooleanArgument(params, "caseSensitive", false); //$NON-NLS-1$
-        boolean isRegex = JsonUtils.extractBooleanArgument(params, KEY_REGEX, false);
-        boolean fullScan = JsonUtils.extractBooleanArgument(params, KEY_FULL_SCAN, false);
+        boolean isRegex = JsonUtils.extractBooleanArgument(params, "isRegex", false); //$NON-NLS-1$
         boolean includeTextTemplates = JsonUtils.extractBooleanArgument(params, KEY_TEXT_TEMPLATES, false);
         int configuredMaxResults = ToolParameterSettings.getInstance()
             .getParameterValue(NAME, KEY_MAX_RESULTS, DEFAULT_MAX_RESULTS);
@@ -277,13 +266,6 @@ public class SearchInCodeTool implements IMcpTool
         if (templateOptionsError != null)
         {
             return templateOptionsError;
-        }
-        if (isRegex && !fullScan)
-        {
-            return ToolResult.error("isRegex=true requires fullScan=true: EDT's text index finds literal text only, " //$NON-NLS-1$
-                + "so a regular expression has to be matched against every module. Add fullScan=true (narrow it with " //$NON-NLS-1$
-                + "objects, objectFqns, moduleTypes or metadataType), or set isRegex=false to search for " //$NON-NLS-1$
-                + "a literal.").toJson(); //$NON-NLS-1$
         }
 
         outputMode = normalizeOutputMode(outputMode);
@@ -377,8 +359,7 @@ public class SearchInCodeTool implements IMcpTool
 
         String finalOutputMode = outputMode;
         int finalMaxResults = maxResults;
-        Supplier<ModuleTextIndex> index = fullScan ? null : () -> ModuleTextIndex.lookUp(project, query, caseSensitive);
-        return startOrInline(waitSeconds, () -> runSearch(srcFolder, search, index, scope, finalOutputMode, query,
+        return startOrInline(waitSeconds, () -> runSearch(srcFolder, search, scope, finalOutputMode, query,
             finalMaxResults, offset));
     }
 
@@ -418,23 +399,13 @@ public class SearchInCodeTool implements IMcpTool
         return outputMode;
     }
 
-    /** Searches and renders; the one body shared by the inline and the background path. */
-    private static String runSearch(IResource srcFolder, ResourceTextSearch search, Supplier<ModuleTextIndex> lookup,
-        SearchScopeArguments scope, String outputMode, String query, int maxResults, int offset)
+    /** Scans and renders; the one body shared by the inline and the background path. */
+    private static String runSearch(IResource srcFolder, ResourceTextSearch search, SearchScopeArguments scope,
+        String outputMode, String query, int maxResults, int offset)
     {
-        String unavailable = null;
         try
         {
-            if (lookup == null)
-            {
-                search.scan(srcFolder);
-            }
-            else
-            {
-                ModuleTextIndex index = lookup.get();
-                unavailable = index.unavailable();
-                search.scan(srcFolder, index::canHold);
-            }
+            search.scan(srcFolder);
         }
         catch (RegexBudget.Stopped stopped)
         {
@@ -444,13 +415,7 @@ public class SearchInCodeTool implements IMcpTool
         {
             return ToolResult.error("Failed to search project: " + e.getMessage()).toJson(); //$NON-NLS-1$
         }
-        String answer = SearchResultFormatter.forCode().format(outputMode, query, search, maxResults, offset);
-        if (unavailable != null)
-        {
-            answer += "\n**Note:** EDT's text index was not used (" + unavailable //$NON-NLS-1$
-                + "), so every module was read.\n"; //$NON-NLS-1$
-        }
-        return scope.withWarnings(answer);
+        return scope.withWarnings(SearchResultFormatter.forCode().format(outputMode, query, search, maxResults, offset));
     }
 
     /**
@@ -472,7 +437,7 @@ public class SearchInCodeTool implements IMcpTool
         try
         {
             started = jobs.startWithTimeoutMessages(SearchInCodeJobs.TOOL, jobTimeoutMs,
-                "Searching src/**/*.bsl", timeoutMessages(jobTimeoutMs), progress -> scan.get()); //$NON-NLS-1$
+                "Scanning src/**/*.bsl", timeoutMessages(jobTimeoutMs), progress -> scan.get()); //$NON-NLS-1$
         }
         catch (RejectedExecutionException e)
         {

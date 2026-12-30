@@ -30,7 +30,6 @@ import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociationMan
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociationContextProvider;
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseManager;
 import com._1c.g5.v8.dt.rights.IRightInfosService;
-import com._1c.g5.v8.dt.search.core.text.ITextSearchIndexProvider;
 import com.e1c.g5.dt.applications.IApplicationManager;
 
 /** Capabilities of the live EDT trackers. Clients resolve only the group they use. */
@@ -55,8 +54,6 @@ public final class EdtAccess
         IBmModelManager getBmModelManager();
 
         IDerivedDataManagerProvider getDerivedDataManagerProvider();
-
-        ITextSearchIndexProvider getTextSearchIndexProvider();
 
         IServicesOrchestrator getServicesOrchestrator();
 
