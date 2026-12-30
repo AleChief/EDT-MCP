@@ -27,8 +27,6 @@ import com.ditrix.edt.mcp.server.utils.WorkspacePaths;
 /** A search result is not authority to write a file. Check its location, EDT owner and edit rights. */
 final class MoveWriteAccess
 {
-    static final String UNSAVED = "The module has unsaved editor changes. Save it and preview again.";
-
     private MoveWriteAccess()
     {
     }
@@ -63,7 +61,7 @@ final class MoveWriteAccess
         }
         if (SavedModuleSource.dirtyForWrite(file))
         {
-            return UNSAVED;
+            return "The module has unsaved editor changes. Save it and preview again.";
         }
         if (!change.changed())
         {
