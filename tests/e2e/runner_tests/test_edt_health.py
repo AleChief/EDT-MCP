@@ -26,6 +26,35 @@ def busy(snapshot, *pids):
     """A table where each of `pids` has used half a processor second more with every snapshot: one core while measured."""
     return {100: proc(1, 0), **{pid: proc(100, 0.5 * snapshot, name="java") for pid in pids}}
 REST = "import time; time.sleep(600)"
+
+
+class FakeProc:
+    """/proc for processes(): each stat file is read through open(), and `event` runs before the read it is set for."""
+
+    def __init__(self, health, table, event=None, at=None):
+        self.health, self.table, self.event, self.at, self.reads = health, table, event, at, 0
+
+    def listdir(self, path):
+        return [str(pid) for pid in self.table] + ["self"]
+
+    def open(self, path, **_):
+        if self.reads == self.at:
+            self.event(self.table)
+        self.reads += 1
+        pid = int(path.split("/")[2])
+        if pid not in self.table:
+            raise FileNotFoundError(path)
+        p, ticks = self.table[pid], self.health._TICKS
+        fields = ["Z" if p["zombie"] else "S", p["parent"]] + [0] * 9 + [round(p["cpu"] * ticks), 0,
+                                                                         round(p["reaped"] * ticks), 0] + [0] * 2
+        fields += [p["threads"], 0, p["start"]] + [0] * 30
+        return io.StringIO("%d (%s) %s" % (pid, p["name"], " ".join(map(str, fields))))
+
+    def patch(self):
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(self.health.os, "listdir", self.listdir))
+        stack.enter_context(mock.patch.object(self.health, "open", self.open, create=True))
+        return stack
 DUMP = '''2026-12-29 19:00:00
 Full thread dump OpenJDK 64-Bit Server VM:
 
@@ -82,14 +111,14 @@ class EdtHealthTest(unittest.TestCase):
         self.assertNotIn("measurement 2", out)
 
     def snapshots(self, tables, run=None):
-        """The module sees `tables`, one a call of processes(), and a clock that only its sleep and `run` move."""
+        """The module sees `tables`, one a snapshot of the tree, and a clock that only its sleep and `run` move."""
         tables, clock = list(tables), [1000.0]
 
         def sleep(seconds):
             clock[0] += seconds
         fake = mock.Mock(time=lambda: clock[0], sleep=sleep)
         stack = ExitStack()
-        stack.enter_context(mock.patch.object(self.health, "processes", lambda: tables.pop(0)))
+        stack.enter_context(mock.patch.object(self.health, "snapshot", lambda root: tables.pop(0)))
         stack.enter_context(mock.patch.object(self.health, "time", fake))
         stack.enter_context(mock.patch.object(self.health, "is_jvm", lambda pid: pid in (101, 102)))
         if run:
@@ -146,6 +175,25 @@ class EdtHealthTest(unittest.TestCase):
         before = {100: proc(1, 0), 101: proc(100, 0), 102: proc(101, 0.8)}
         after = {100: proc(1, 0), 101: proc(100, 0.98), 102: proc(101, 0.8, zombie=True)}
         self.assertAlmostEqual(0.98, self.health.tree_cores(100, before, after, 1.0))
+
+    def test_a_zombie_is_read_with_the_time_it_used(self):
+        fake = FakeProc(self.health, {100: proc(1, 0), 101: proc(100, 0.98), 102: proc(101, 0.8, start=7, zombie=True)})
+        with fake.patch():
+            read = self.health.processes()
+        self.assertEqual(proc(101, 0.8, start=7, zombie=True), read[102])
+
+    def test_a_child_reaped_while_the_tree_is_read_is_counted_once(self):
+        # The parent used 1 s and its child 0.6 s; the parent reaps the child before some read of a stat file. Each
+        # read of the snapshot holds the child's time exactly once, wherever the reaping falls.
+        def reap(table):
+            child = table.pop(200)
+            table[100]["reaped"] += child["cpu"]
+        for at in range(8):
+            with self.subTest(reaped_before_read=at):
+                fake = FakeProc(self.health, {100: proc(1, 1.0), 200: proc(100, 0.6, zombie=True)}, reap, at)
+                with fake.patch():
+                    table = self.health.snapshot(100)
+                self.assertAlmostEqual(1.6, sum(table[p]["cpu"] + table[p]["reaped"] for p in self.health.below(100, table)))
 
     def test_a_process_that_left_the_tree_takes_none_of_its_past_away(self):
         before = {100: proc(1, 0), 101: proc(100, 5), 102: proc(100, 50)}
