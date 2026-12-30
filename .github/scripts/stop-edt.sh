@@ -18,7 +18,8 @@ scope=${1:-}
 # Whether process $1 carries the mark. grep reads the file itself: a pipe into `grep -q` may fail under pipefail
 # when grep stops reading early, and a file of another user's process is not readable.
 carries() { grep -qzxF "EDT_SCOPE=$scope" "/proc/$1/environ" 2>/dev/null; }
-# The live processes that carry the mark, as "pid ppid name", one per line.
+# The live processes that carry the mark, as "pid ppid name", one per line. One pass reads the list of /proc first,
+# so a process started during the pass, after its parent was looked at or once its parent has gone, can be missed.
 marked() {
   local dir pid
   [ -n "$scope" ] || return 0
@@ -52,7 +53,14 @@ signal TERM ${jvm:-$(awk '{ print $1 }' <<<"$all")}
 # Milliseconds: $SECONDS counts whole seconds, so a wait measured by it can end almost at once.
 now() { date +%s%3N; }
 end=$(($(now) + ${EDT_STOP_SECONDS:-30} * 1000))
-while left=$(marked); [ -n "$left" ]; do
+# What still carries the mark: nothing only when two passes, one after the other, find nothing.
+remaining() {
+  local left
+  left=$(marked)
+  [ -n "$left" ] || { sleep 0.2; left=$(marked); }
+  [ -z "$left" ] || echo "$left"
+}
+while left=$(remaining); [ -n "$left" ]; do
   if [ "$(now)" -ge "$end" ]; then
     echo "::warning::EDT did not stop by itself; killed: $(awk '{ print $1, $3 }' <<<"$left" | tr '\n' ' ')"
     # What the kill leaves, or what is started while it is sent, is killed too.
@@ -60,7 +68,7 @@ while left=$(marked); [ -n "$left" ]; do
       # shellcheck disable=SC2046 # a list of pids
       signal KILL $(awk '{ print $1 }' <<<"$left")
       sleep 0.2
-      left=$(marked)
+      left=$(remaining)
       [ -n "$left" ] || break
     done
     exit 0
