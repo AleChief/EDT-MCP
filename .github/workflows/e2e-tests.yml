@@ -570,7 +570,7 @@ jobs:
           # Every process EDT starts carries this mark, so Stop EDT ends them all and nothing else (stop-edt.sh).
           edt_scope=$(cat /proc/sys/kernel/random/uuid)
           echo "edt_scope=$edt_scope" >> "$GITHUB_ENV"
-          EDT_SCOPE="$edt_scope" xvfb-run -a -s "-screen 0 1920x1080x24" \
+          EDT_SCOPE="$edt_scope" setsid xvfb-run -a -s "-screen 0 1920x1080x24" \
             "$ECLIPSE/eclipse" -data "$WS" -clean -nosplash -consoleLog \
             --launcher.suppressErrors \
             -vmargs \

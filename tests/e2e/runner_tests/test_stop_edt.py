@@ -103,6 +103,32 @@ class StopEdtTest(unittest.TestCase):
         self.assertEqual(3, len(everything), "the display, java and the worker")
         self.assertEqual([], [p for p in everything if alive(p)], out)
 
+    def test_a_process_of_the_session_without_the_mark_is_stopped_too(self):
+        # A helper started with another environment loses the mark but stays in EDT's session, also once its parent is gone.
+        self.start("#!/bin/bash\ntrap 'env -u EDT_SCOPE sleep 300 & echo $! >> pids; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
+        out = self.stop(self.scope)
+        time.sleep(0.5)
+        everything = [int(line) for line in (self.folder / "pids").read_text().split()]
+        self.assertEqual(3, len(everything), "the display, java and the helper")
+        self.assertEqual([], [p for p in everything if alive(p)], out)
+
+    def test_the_launch_hands_its_mark_to_the_stop_step(self):
+        """The lines of each launch step that make the mark and pass it on, run as they are."""
+        for name in (".github/workflows/e2e-tests.yml", ".github/actions/setup-edt/action.yml"):
+            with self.subTest(name):
+                text = (ROOT / name).read_text(encoding="utf-8").splitlines()
+                at = next(i for i, line in enumerate(text) if "Every process EDT starts carries this mark" in line)
+                lines = [line.strip() for line in text[at + 1:at + 4]]
+                self.assertTrue(lines[2].startswith('EDT_SCOPE="$edt_scope" setsid xvfb-run '), lines)
+                env_file = self.folder / ("env-" + Path(name).stem)
+                script = "\n".join(lines[:2] + ['echo "launched=$edt_scope" > "%s.launch"' % env_file])
+                subprocess.run(["bash", "-c", script], env=dict(os.environ, GITHUB_ENV=str(env_file)), check=True, timeout=30)
+                written = env_file.read_text().split()
+                self.assertEqual(1, len(written), written)
+                self.assertRegex(written[0], r"^edt_scope=[0-9a-f-]{36}$")
+                self.assertEqual("launched=" + written[0].split("=", 1)[1], Path(str(env_file) + ".launch").read_text().strip(),
+                                 "the mark the stop step gets is the one the launch passes to EDT")
+
     def test_an_edt_that_ends_within_the_wait_is_no_warning(self):
         self.start("#!/bin/bash\ntrap 'sleep 0.2; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
         out = self.stop(self.scope, seconds="1")
@@ -127,7 +153,7 @@ class StopEdtTest(unittest.TestCase):
 
     def test_every_workflow_that_starts_edt_stops_it_this_way(self):
         stop = '      - name: Stop EDT\n        if: always()\n        run: bash .github/scripts/stop-edt.sh "${edt_scope:-}"\n'
-        launch = 'EDT_SCOPE="$edt_scope" xvfb-run '
+        launch = 'EDT_SCOPE="$edt_scope" setsid xvfb-run '
         action = (ROOT / ".github/actions/setup-edt/action.yml").read_text(encoding="utf-8")
         self.assertEqual(1, action.count(launch), "setup-edt marks what it starts")
         for name, start in (("e2e-tests.yml", launch), ("conformance.yml", "uses: ./.github/actions/setup-edt")):
