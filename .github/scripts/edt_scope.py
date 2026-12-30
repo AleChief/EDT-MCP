@@ -15,6 +15,7 @@ has ended. It leaves DIR/stop before it looks for the scope, and the scope looks
 its pid and before it starts EDT, so a scope that starts late starts nothing. The stop step never fails the job.
 """
 import ctypes
+import math
 import os
 import signal
 import sys
@@ -22,6 +23,16 @@ import time
 
 PR_SET_CHILD_SUBREAPER = 36
 POLL_SECONDS = 0.1
+STOP_SECONDS = 30.0
+
+
+def seconds_from(text, default=STOP_SECONDS):
+    """How long EDT may take to stop, from EDT_STOP_SECONDS or DIR/stop: anything but a number of seconds is the default."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def processes():
@@ -83,6 +94,24 @@ def held(table):
     return taken
 
 
+def to_term(table, tree, termed):
+    """Whom this poll sends TERM: EDT's JVM, the topmost process called java, as soon as it is held, once. A JVM that
+    is not held yet, because its parent ended between the table and the read, is asked at the next poll. Only when no
+    process below the scope is called java is everything asked, once."""
+    names = {pid: name for pid, (name, _) in tree.items()}
+    jvms = [pid for pid, name in names.items() if name == "java" and names.get(table[pid][1]) != "java"]
+    if jvms or termed:
+        return [pid for pid in jvms if pid not in termed]
+    below, frontier = set(), [os.getpid()]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (_, ppid) in table.items():
+            if ppid == parent and pid not in below:
+                below.add(pid)
+                frontier.append(pid)
+    return [] if any(table[pid][0] == "java" for pid in below) else list(tree)
+
+
 def signal_all(tree, pids, sig):
     for pid in pids:
         try:
@@ -105,6 +134,7 @@ def run(folder, command):
     asked = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: asked.append(True))
+    seconds = seconds_from(os.environ.get("EDT_STOP_SECONDS"))
     write(folder, "pid", "%d\n" % os.getpid())
     if os.path.exists(os.path.join(folder, "stop")):  # the stop step ran before this scope published its pid
         write(folder, "report", "[edt] nothing to stop: EDT was not started\n")
@@ -114,7 +144,7 @@ def run(folder, command):
     except OSError as error:
         write(folder, "report", "[edt] EDT could not be started: %s\n" % error)
         return 127
-    stopping, asked_jvm, killed, seconds = None, False, {}, float(os.environ.get("EDT_STOP_SECONDS", "30"))
+    stopping, polled, termed, killed = None, False, set(), {}
     while True:
         try:
             while os.waitpid(-1, os.WNOHANG)[0]:
@@ -127,13 +157,13 @@ def run(folder, command):
             table = processes()
             tree = held(table)
             try:
-                if not asked_jvm:
+                if not polled or time.monotonic() - stopping < seconds:
                     # EDT's JVM first: it shuts EDT down, and xvfb-run then ends its display and cleans up after itself.
-                    names = {pid: name for pid, (name, _) in tree.items()}
-                    jvms = [pid for pid, name in names.items() if name == "java" and names.get(table[pid][1]) != "java"]
-                    signal_all(tree, jvms or list(tree), signal.SIGTERM)
-                    asked_jvm = True
-                elif time.monotonic() - stopping >= seconds:
+                    pids = to_term(table, tree, termed)
+                    signal_all(tree, pids, signal.SIGTERM)
+                    termed.update(pids)
+                    polled = True
+                else:
                     for pid, (name, _) in tree.items():
                         killed.setdefault(pid, "%s[%d]" % (name, pid))
                     signal_all(tree, list(tree), signal.SIGKILL)
@@ -155,8 +185,8 @@ def asked_seconds(folder, default):
     """How long the stop step lets EDT stop by itself: it writes that into DIR/stop."""
     try:
         with open(os.path.join(folder, "stop"), encoding="utf-8") as request:
-            return float(request.read())
-    except (OSError, ValueError):
+            return seconds_from(request.read(), default)
+    except OSError:
         return default
 
 
@@ -186,7 +216,7 @@ def stopping(folder):
         return 0
     report = os.path.join(folder, "report")
     if not os.path.exists(report):
-        seconds = float(os.environ.get("EDT_STOP_SECONDS", "30"))
+        seconds = seconds_from(os.environ.get("EDT_STOP_SECONDS"))
         write(folder, "stop", "%g\n" % seconds)
         if not os.path.exists(os.path.join(folder, "pid")):
             print("[edt] nothing to stop: EDT was not started")
