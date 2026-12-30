@@ -131,7 +131,7 @@ def run(folder, command):
                     # EDT's JVM first: it shuts EDT down, and xvfb-run then ends its display and cleans up after itself.
                     names = {pid: name for pid, (name, _) in tree.items()}
                     jvms = [pid for pid, name in names.items() if name == "java" and names.get(table[pid][1]) != "java"]
-                    signal_all(tree, jvms or list(tree), signal.SIGTERM)
+                    signal_all(tree, list(tree), signal.SIGTERM)
                     asked_jvm = True
                 elif time.monotonic() - stopping >= seconds:
                     for pid, (name, _) in tree.items():
