@@ -97,11 +97,11 @@ class StopEdtTest(unittest.TestCase):
     def test_a_process_started_while_edt_stops_is_stopped_too(self):
         # On TERM the JVM starts a worker and exits at once, so the worker is left without a parent.
         _, pids = self.start("#!/bin/bash\ntrap 'sleep 300 & echo $! >> pids; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
-        self.stop(self.scope)
+        out = self.stop(self.scope)
         time.sleep(0.5)
         everything = [int(line) for line in (self.folder / "pids").read_text().split()]
         self.assertEqual(3, len(everything), "the display, java and the worker")
-        self.assertEqual([], [p for p in everything if alive(p)])
+        self.assertEqual([], [p for p in everything if alive(p)], out)
 
     def test_an_edt_that_ends_within_the_wait_is_no_warning(self):
         self.start("#!/bin/bash\ntrap 'sleep 0.2; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")

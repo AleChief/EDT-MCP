@@ -49,15 +49,23 @@ echo "$all"
 # shellcheck disable=SC2046 # a list of pids
 signal TERM ${jvm:-$(awk '{ print $1 }' <<<"$all")}
 
-end=$((SECONDS + ${EDT_STOP_SECONDS:-30}))
+# Milliseconds: $SECONDS counts whole seconds, so a wait measured by it can end almost at once.
+now() { date +%s%3N; }
+end=$(($(now) + ${EDT_STOP_SECONDS:-30} * 1000))
 while left=$(marked); [ -n "$left" ]; do
-  if [ "$SECONDS" -ge "$end" ]; then
+  if [ "$(now)" -ge "$end" ]; then
     echo "::warning::EDT did not stop by itself; killed: $(awk '{ print $1, $3 }' <<<"$left" | tr '\n' ' ')"
-    # shellcheck disable=SC2046 # a list of pids
-    signal KILL $(awk '{ print $1 }' <<<"$left")
+    # What the kill leaves, or what is started while it is sent, is killed too.
+    for _ in 1 2 3 4 5; do
+      # shellcheck disable=SC2046 # a list of pids
+      signal KILL $(awk '{ print $1 }' <<<"$left")
+      sleep 0.2
+      left=$(marked)
+      [ -n "$left" ] || break
+    done
     exit 0
   fi
-  sleep 1
+  sleep 0.2
 done
 echo "[edt] stopped, nothing left running"
 exit 0
