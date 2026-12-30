@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,16 +59,17 @@ class EdtHealthTest(unittest.TestCase):
         return code, out.getvalue()
 
     def until_measured(self, count, folder):
-        """time.sleep for the module that, once `count` measurements have slept, leaves a file the work waits for:
-        the work ends between two measurements, wherever the scheduler puts them."""
-        done, real = [], time.sleep
+        """processes() for the module that, once `count` measurements have taken their last snapshot, leaves a file
+        the work waits for: the work ends between two measurements, wherever the scheduler puts them."""
+        done, real = [], self.health.processes
 
-        def sleep(seconds):
-            real(seconds)
-            done.append(seconds)
-            if len(done) == count:
+        def processes():
+            found = real()
+            done.append(True)
+            if len(done) == 2 * count:  # a measurement takes a snapshot at its start and one at its end
                 Path(folder, "rest").touch()
-        return sleep
+            return found
+        return processes
 
     def work_until_told(self, folder):
         return "import os, time\nwhile not os.path.exists(%r): pass\ntime.sleep(600)\n" % str(Path(folder, "rest"))
@@ -88,7 +90,7 @@ class EdtHealthTest(unittest.TestCase):
     def test_work_that_ends_is_waited_for(self):
         with tempfile.TemporaryDirectory() as folder:
             pid = self.start(self.work_until_told(folder))
-            with mock.patch.object(self.health.time, "sleep", self.until_measured(1, folder)):
+            with mock.patch.object(self.health, "processes", self.until_measured(1, folder)):
                 code, out = self.idle(pid)
         self.assertEqual(0, code, out)
         self.assertRegex(out, r"\(measurement 1\): python")
@@ -97,12 +99,40 @@ class EdtHealthTest(unittest.TestCase):
     def test_work_that_ends_in_the_last_measurement_is_no_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             pid = self.start(self.work_until_told(folder))
-            with mock.patch.object(self.health.time, "sleep", self.until_measured(2, folder)):
+            with mock.patch.object(self.health, "processes", self.until_measured(2, folder)):
                 code, out = self.idle(pid)
         self.assertEqual(0, code, out)
         self.assertRegex(out, r"\(measurement 2\): python")
         self.assertIn("(measurement 3, to confirm): nothing", out)
         self.assertNotIn("::error", out)
+
+    def test_work_in_short_children_that_end_within_the_window_counts(self):
+        # Each worker computes for 80 ms and is reaped at once, so no snapshot ever holds it.
+        worker = "import time\nend = time.time() + 0.08\nwhile time.time() < end: pass"
+        code, out = self.idle(self.start("import subprocess, sys\nwhile True: subprocess.run([sys.executable, '-c', %r])" % worker))
+        self.assertEqual(1, code, out)
+        self.assertNotIn("(measurement 1): nothing", out)
+
+    def test_each_jvm_is_timed_from_its_own_thread_dump(self):
+        shell = subprocess.Popen(["sh", "-c", '"$0" -c "$1" & "$0" -c "$1"; wait', sys.executable, SPIN])
+        self.addCleanup(self.stop, shell)
+        while len(self.health.below(shell.pid, self.health.processes())) < 3:
+            time.sleep(0.01)
+        jvms = [pid for pid in self.health.below(shell.pid, self.health.processes()) if pid != shell.pid]
+        calls = []
+
+        def run(command, **_):
+            calls.append(command[1])
+            if len(calls) == 2:
+                time.sleep(1.5)  # the first dump of the second JVM is slow
+            first = calls.count(command[1]) == 1
+            return mock.Mock(stdout=DUMP % (("100.00ms", "1000.00ms", "5.00ms") if first else ("100.00ms", "3000.00ms", "5.00ms")))
+        with mock.patch.object(self.health, "is_jvm", lambda p: p in jvms), mock.patch.object(self.health.subprocess, "run", run):
+            code, out = self.idle(shell.pid)
+        self.assertEqual(1, code)
+        first = re.search(r"the busiest threads of [^\n]*\[%s\]:\n  ([\d.]+) cores: Worker" % calls[0], out)
+        self.assertIsNotNone(first, out)
+        self.assertLess(float(first[1]), 2.0, "2 seconds of work over at least the slow dump and the window, not over the window alone")
 
     def test_the_busiest_threads_of_a_jvm_are_shown_whatever_its_process_is_called(self):
         # The native Eclipse launcher hosts the JVM in a process called eclipse; here a Python process stands for it.

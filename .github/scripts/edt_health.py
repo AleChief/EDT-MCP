@@ -39,7 +39,8 @@ def processes():
         if fields[0] == "Z":
             continue
         found[int(pid)] = {"parent": int(fields[1]), "name": name, "threads": int(fields[17]),
-                           "cpu": (int(fields[11]) + int(fields[12])) / _TICKS}
+                           "cpu": (int(fields[11]) + int(fields[12])) / _TICKS,
+                           "reaped": (int(fields[13]) + int(fields[14])) / _TICKS}
     return found
 
 
@@ -52,8 +53,19 @@ def below(root, all_processes):
 
 
 def cores(before, after, seconds):
-    """How many cores each process of `after` used since `before`."""
-    return {pid: (process["cpu"] - before.get(pid, {"cpu": 0})["cpu"]) / seconds for pid, process in after.items()}
+    """How many cores each process of `after` used since `before`, with what its children that ended meanwhile used.
+
+    A child that a process reaps adds all it ever used to the process's `reaped` time, so what such a child had used
+    by `before` is taken off again: only the time within the window counts, and only once."""
+    nothing = {"cpu": 0, "reaped": 0}
+    ended = {pid: process for pid, process in before.items() if pid not in after}
+    used = {}
+    for pid, process in after.items():
+        was = before.get(pid, nothing)
+        spent = process["cpu"] - was["cpu"] + process["reaped"] - was["reaped"]
+        spent -= sum(child["cpu"] + child["reaped"] for child in ended.values() if child["parent"] == pid)
+        used[pid] = max(spent, 0) / seconds
+    return used
 
 
 def busiest(used, all_processes, floor=0.01):
@@ -152,13 +164,17 @@ def idle(root):
     # The last measurement may have caught the end of the work. One more, with the thread dumps around it, decides.
     _, used, after, _ = measured
     jvms = [pid for pid in sorted(used, key=used.get, reverse=True) if used[pid] > BUSY_CORES / 2 and is_jvm(pid)]
-    dumps, started = {pid: thread_dump(pid) for pid in jvms}, time.time()
+    dumps = {}
+    for pid in jvms:  # each JVM is timed from its own dump: a slow dump of one says nothing of another
+        dumps[pid] = (thread_dump(pid), time.time())
     measured = measure(root, IDLE_ATTEMPTS + 1, ", to confirm")
     if measured is None or measured[0] <= BUSY_CORES:
         return 0
     for pid in jvms:
+        first, taken = dumps[pid]
+        second = thread_dump(pid)
         print("[edt] the busiest threads of %s[%d]:" % (after[pid]["name"], pid))
-        print("\n".join(busy_threads(dumps[pid], thread_dump(pid), time.time() - started)), flush=True)
+        print("\n".join(busy_threads(first, second, time.time() - taken)), flush=True)
     print("::error title=EDT does not come to rest::%.2f cores in use %d seconds after the last call. "
           "The log of this step names the busiest processes and threads." % (measured[0], (IDLE_ATTEMPTS + 1) * IDLE_SECONDS))
     return 1
