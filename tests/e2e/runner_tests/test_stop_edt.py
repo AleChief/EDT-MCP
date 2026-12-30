@@ -58,7 +58,8 @@ class StopEdtTest(unittest.TestCase):
         for name, text in {"xvfb-run": WRAPPER, "launcher": LAUNCHER, "java": java}.items():
             (self.folder / name).write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
             (self.folder / name).chmod(0o755)
-        scope = subprocess.Popen([sys.executable, str(SCRIPT), "run", str(self.scope), str(self.folder / "xvfb-run")])
+        scope = subprocess.Popen([sys.executable, str(SCRIPT), "run", str(self.scope), str(self.folder / "xvfb-run")],
+                                 env=dict(os.environ, PIDS_OF_THIS_TEST="1"))
         self.addCleanup(self.end, scope)
         return self.until(lambda: (self.folder / "ready").exists() and len(numbers(self.folder / "pids")) >= 2,
                           "the stand-in did not start") or numbers(self.folder / "pids")
@@ -66,7 +67,7 @@ class StopEdtTest(unittest.TestCase):
     def end(self, scope):
         """What a failed test left: the scope and all below it."""
         if scope.poll() is None:
-            (self.scope / "stop").touch()
+            (self.scope / "stop").write_text("1")
             try:
                 scope.wait(timeout=60)
             except subprocess.TimeoutExpired:
@@ -80,7 +81,7 @@ class StopEdtTest(unittest.TestCase):
             time.sleep(0.05)
 
     def stop(self, *args, seconds="3"):
-        """The stop step's whole output, both streams."""
+        """The stop step's whole output, both streams. How long EDT may take is the stop step's to say, as in CI."""
         run = subprocess.run([sys.executable, str(SCRIPT), "stop", *args], env=dict(os.environ, EDT_STOP_SECONDS=seconds),
                              capture_output=True, text=True, timeout=90)
         self.assertEqual(0, run.returncode, run.stderr)
@@ -101,7 +102,7 @@ class StopEdtTest(unittest.TestCase):
         self.assertEqual([], [p for p in pids if alive(p)])
 
     def test_a_process_that_left_the_session_and_the_environment_is_stopped_too(self):
-        # A helper with a session of its own and no environment: nothing about it says that EDT started it.
+        # A helper with a session of its own and a fresh environment: nothing about it says that EDT started it.
         self.start("#!/bin/bash\nsetsid -f env -i /bin/sh -c 'echo $$ > helper; exec /bin/sleep 300'\n"
                    "touch ready\nwhile :; do sleep 0.1; done\n")
         helper = self.folder / "helper"
@@ -109,7 +110,7 @@ class StopEdtTest(unittest.TestCase):
                    "the helper did not start")
         helper = numbers(helper)[0]
         self.assertNotEqual(session(numbers(self.folder / "pids")[1]), session(helper), "the helper left EDT's session")
-        self.assertEqual(b"", Path("/proc/%d/environ" % helper).read_bytes(), "and has no environment")
+        self.assertNotIn(b"PIDS_OF_THIS_TEST=", Path("/proc/%d/environ" % helper).read_bytes(), "and not the environment it was started in")
         out = self.stop(str(self.scope), seconds="1")
         self.assertTrue(out.endswith("[edt] stopped, nothing left running\n"), out)
         self.assertFalse(alive(helper), out)

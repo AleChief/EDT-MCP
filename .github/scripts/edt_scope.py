@@ -112,7 +112,7 @@ def run(folder, command):
         except ChildProcessError:
             break  # no child left, so nothing that EDT started runs
         if stopping is None and (asked or os.path.exists(os.path.join(folder, "stop"))):
-            stopping = time.monotonic()
+            stopping, seconds = time.monotonic(), asked_seconds(folder, seconds)
         if stopping is not None:
             table = processes()
             tree = below(table)
@@ -137,6 +137,15 @@ def run(folder, command):
     return 0
 
 
+def asked_seconds(folder, default):
+    """How long the stop step lets EDT stop by itself: it writes that into DIR/stop."""
+    try:
+        with open(os.path.join(folder, "stop"), encoding="utf-8") as request:
+            return float(request.read())
+    except (OSError, ValueError):
+        return default
+
+
 def scope_runs(folder):
     """Whether the scope that wrote DIR/pid still runs: its command line names DIR, which is made fresh for one EDT."""
     try:
@@ -155,8 +164,9 @@ def stop(folder):
         return 0
     if not os.path.exists(report):
         print("[edt] stopping EDT", flush=True)
-        open(os.path.join(folder, "stop"), "w").close()
-        end = time.monotonic() + float(os.environ.get("EDT_STOP_SECONDS", "30")) + 15
+        seconds = float(os.environ.get("EDT_STOP_SECONDS", "30"))
+        write(folder, "stop", "%g\n" % seconds)
+        end = time.monotonic() + seconds + 15
         while not os.path.exists(report):
             if not scope_runs(folder):
                 print("::warning::the process that ran EDT is gone without a report; what EDT started may still run")
