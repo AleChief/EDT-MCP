@@ -26,7 +26,8 @@ _THREAD = re.compile(r'^"(?P<name>.*)" .*?\bcpu=(?P<cpu>[\d.]+)ms')
 
 
 def processes():
-    """Every process by pid: its parent, its name, its threads and the processor seconds it has used."""
+    """Every running process by pid: its parent, its name, its threads and the processor seconds it has used. A
+    process that has exited and waits to be reaped is not one."""
     found = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -35,6 +36,8 @@ def processes():
         except (OSError, IndexError):
             continue  # it ended meanwhile
         fields = rest.split()
+        if fields[0] == "Z":
+            continue
         found[int(pid)] = {"parent": int(fields[1]), "name": name, "threads": int(fields[17]),
                            "cpu": (int(fields[11]) + int(fields[12])) / _TICKS}
     return found
@@ -83,6 +86,15 @@ def trace(root, path):
                   sep=" | ", file=out, flush=True)
 
 
+def is_jvm(pid):
+    """Whether a process runs a JVM, by the library it loaded: the native Eclipse launcher hosts one under its own name."""
+    try:
+        with open("/proc/%d/maps" % pid, encoding="utf-8", errors="replace") as maps:
+            return any(line.rstrip().endswith("/libjvm.so") for line in maps)
+    except OSError:
+        return False
+
+
 def thread_dump(pid):
     """The threads of a JVM by the header line of each: the processor seconds it has used and its stack."""
     jcmd = os.path.join(os.environ["JAVA_HOME"], "bin", "jcmd") if os.environ.get("JAVA_HOME") else "jcmd"
@@ -115,30 +127,40 @@ def busy_threads(before, after, seconds):
     return lines
 
 
+def measure(root, attempt, note=""):
+    """(cores in use, cores by pid, the processes, seconds) of EDT's tree over IDLE_SECONDS; None when it does not run."""
+    started, before = time.time(), processes()
+    time.sleep(IDLE_SECONDS)
+    seconds, after = time.time() - started, processes()
+    tree = below(root, after)
+    if not tree:
+        print("[edt] nothing to measure: EDT is not running")
+        return None
+    used = cores(before, {pid: after[pid] for pid in tree}, seconds)
+    total = sum(used.values())
+    print("[edt] %.2f cores in use with no call running (measurement %d%s): %s"
+          % (total, attempt, note, "; ".join(busiest(used, after)) or "nothing"), flush=True)
+    return total, used, after, seconds
+
+
 def idle(root):
     """0 as soon as EDT rests, 1 when it never does; then the threads that keep it busy are printed."""
     for attempt in range(1, IDLE_ATTEMPTS + 1):
-        started, before = time.time(), processes()
-        time.sleep(IDLE_SECONDS)
-        seconds, after = time.time() - started, processes()
-        tree = below(root, after)
-        if not tree:
-            print("[edt] nothing to measure: EDT is not running")
+        measured = measure(root, attempt)
+        if measured is None or measured[0] <= BUSY_CORES:
             return 0
-        used = cores(before, {pid: after[pid] for pid in tree}, seconds)
-        total = sum(used.values())
-        print("[edt] %.2f cores in use with no call running (measurement %d): %s"
-              % (total, attempt, "; ".join(busiest(used, after)) or "nothing"), flush=True)
-        if total <= BUSY_CORES:
-            return 0
-    for pid in sorted(used, key=used.get, reverse=True):
-        if after[pid]["name"] == "java" and used[pid] > BUSY_CORES / 2:
-            dump, started = thread_dump(pid), time.time()
-            time.sleep(IDLE_SECONDS)
-            print("[edt] the busiest threads of java[%d]:" % pid)
-            print("\n".join(busy_threads(dump, thread_dump(pid), time.time() - started)), flush=True)
+    # The last measurement may have caught the end of the work. One more, with the thread dumps around it, decides.
+    _, used, after, _ = measured
+    jvms = [pid for pid in sorted(used, key=used.get, reverse=True) if used[pid] > BUSY_CORES / 2 and is_jvm(pid)]
+    dumps, started = {pid: thread_dump(pid) for pid in jvms}, time.time()
+    measured = measure(root, IDLE_ATTEMPTS + 1, ", to confirm")
+    if measured is None or measured[0] <= BUSY_CORES:
+        return 0
+    for pid in jvms:
+        print("[edt] the busiest threads of %s[%d]:" % (after[pid]["name"], pid))
+        print("\n".join(busy_threads(dumps[pid], thread_dump(pid), time.time() - started)), flush=True)
     print("::error title=EDT does not come to rest::%.2f cores in use %d seconds after the last call. "
-          "The log of this step names the busiest processes and threads." % (total, IDLE_ATTEMPTS * IDLE_SECONDS))
+          "The log of this step names the busiest processes and threads." % (measured[0], (IDLE_ATTEMPTS + 1) * IDLE_SECONDS))
     return 1
 
 

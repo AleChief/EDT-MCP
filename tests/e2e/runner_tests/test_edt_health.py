@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -56,10 +57,26 @@ class EdtHealthTest(unittest.TestCase):
             code = self.health.idle(pid)
         return code, out.getvalue()
 
+    def until_measured(self, count, folder):
+        """time.sleep for the module that, once `count` measurements have slept, leaves a file the work waits for:
+        the work ends between two measurements, wherever the scheduler puts them."""
+        done, real = [], time.sleep
+
+        def sleep(seconds):
+            real(seconds)
+            done.append(seconds)
+            if len(done) == count:
+                Path(folder, "rest").touch()
+        return sleep
+
+    def work_until_told(self, folder):
+        return "import os, time\nwhile not os.path.exists(%r): pass\ntime.sleep(600)\n" % str(Path(folder, "rest"))
+
     def test_a_process_that_never_rests_fails_and_is_named(self):
         code, out = self.idle(self.start(SPIN))
         self.assertEqual(1, code)
         self.assertIn("measurement 2", out)
+        self.assertIn("(measurement 3, to confirm)", out)
         self.assertRegex(out, r"python[\d.]*\[\d+\] \d\.\d\d cores")
         self.assertIn("::error title=EDT does not come to rest::", out)
 
@@ -69,10 +86,37 @@ class EdtHealthTest(unittest.TestCase):
         self.assertNotIn("measurement 2", out)
 
     def test_work_that_ends_is_waited_for(self):
-        self.health.IDLE_ATTEMPTS = 60
-        code, out = self.idle(self.start("import time\nend = time.time() + 1.5\nwhile time.time() < end: pass\n" + REST))
-        self.assertEqual(0, code)
-        self.assertIn("measurement 2", out)
+        with tempfile.TemporaryDirectory() as folder:
+            pid = self.start(self.work_until_told(folder))
+            with mock.patch.object(self.health.time, "sleep", self.until_measured(1, folder)):
+                code, out = self.idle(pid)
+        self.assertEqual(0, code, out)
+        self.assertRegex(out, r"\(measurement 1\): python")
+        self.assertIn("(measurement 2): nothing", out)
+
+    def test_work_that_ends_in_the_last_measurement_is_no_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pid = self.start(self.work_until_told(folder))
+            with mock.patch.object(self.health.time, "sleep", self.until_measured(2, folder)):
+                code, out = self.idle(pid)
+        self.assertEqual(0, code, out)
+        self.assertRegex(out, r"\(measurement 2\): python")
+        self.assertIn("(measurement 3, to confirm): nothing", out)
+        self.assertNotIn("::error", out)
+
+    def test_the_busiest_threads_of_a_jvm_are_shown_whatever_its_process_is_called(self):
+        # The native Eclipse launcher hosts the JVM in a process called eclipse; here a Python process stands for it.
+        pid = self.start(SPIN)
+        jvm = next(child for child in self.health.below(pid, self.health.processes()) if child != pid)
+        dumps = [mock.Mock(stdout=DUMP % ("100.00ms", "1000.00ms", "5.00ms")), mock.Mock(stdout=DUMP % ("101.00ms", "3000.00ms", "5.00ms"))]
+        with mock.patch.object(self.health, "is_jvm", lambda p: p == jvm), \
+                mock.patch.object(self.health.subprocess, "run", side_effect=dumps) as run, \
+                mock.patch.dict(os.environ, {"JAVA_HOME": "/jdk"}):
+            code, out = self.idle(pid)
+        self.assertEqual(1, code)
+        self.assertEqual([mock.call(["/jdk/bin/jcmd", str(jvm), "Thread.print"], capture_output=True, text=True, timeout=60)] * 2,
+                         run.call_args_list)
+        self.assertRegex(out, r"the busiest threads of python[\d.]*\[%d\]:\n  \d\.\d\d cores: Worker \"x\" 1" % jvm)
 
     def test_an_edt_that_does_not_run_is_no_failure(self):
         gone = subprocess.Popen(["true"])
@@ -103,11 +147,26 @@ class EdtHealthTest(unittest.TestCase):
         self.assertRegex(lines[0], r"^\d\d:\d\d:\d\d \| load [\d. ]+ \| user \d+%, system \d+%, idle \d+%, steal \d+% \| ")
         self.assertRegex(lines[0], r"\[%d\] [\d.]+ cores" % spinner, "the process that keeps computing is named")
 
+    def test_the_trace_ends_when_edt_exits_though_nobody_reaped_it(self):
+        self.health.TRACE_SECONDS = 0.2
+        root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        self.addCleanup(root.wait)
+        with tempfile.TemporaryDirectory() as folder:
+            sampler = threading.Thread(target=self.health.trace, args=(root.pid, str(Path(folder, "load.log"))), daemon=True)
+            sampler.start()
+            sampler.join(5)
+            self.assertFalse(sampler.is_alive(), "the trace stopped with EDT")
+        state = Path("/proc/%d/stat" % root.pid).read_text().rsplit(")", 1)[1].split()[0]
+        self.assertEqual("Z", state, "EDT had exited and was not reaped yet")
+
     def test_the_threads_that_used_the_most_are_shown_with_their_stacks(self):
         dumps = [DUMP % ("100.00ms", "1000.00ms", "5.00ms"), DUMP % ("101.00ms", "3000.00ms", "505.00ms")]
         with mock.patch.object(self.health.subprocess, "run",
-                               side_effect=[mock.Mock(stdout=dump) for dump in dumps]):
-            before, after = self.health.thread_dump(1), self.health.thread_dump(1)
+                               side_effect=[mock.Mock(stdout=dump) for dump in dumps]) as run, \
+                mock.patch.dict(os.environ, {"JAVA_HOME": ""}):
+            before, after = self.health.thread_dump(7), self.health.thread_dump(7)
+        self.assertEqual([mock.call(["jcmd", "7", "Thread.print"], capture_output=True, text=True, timeout=60)] * 2,
+                         run.call_args_list)
         self.assertEqual(["  1.00 cores: Worker \"x\" 1", "    java.lang.Thread.State: RUNNABLE",
                           "    at com.example.Render.loop(Render.java:7)", "  0.25 cores: GC Thread#0"],
                          self.health.busy_threads(before, after, 2))
