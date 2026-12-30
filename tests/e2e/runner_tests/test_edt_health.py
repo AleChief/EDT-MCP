@@ -85,6 +85,7 @@ class EdtHealthTest(unittest.TestCase):
     def test_the_trace_names_the_busiest_process_and_ends_with_edt(self):
         self.health.TRACE_SECONDS = 0.5
         pid = self.start(SPIN)
+        spinner = next(child for child in self.health.below(pid, self.health.processes()) if child != pid)
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder, "load.log")
 
@@ -100,6 +101,7 @@ class EdtHealthTest(unittest.TestCase):
             lines = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(3, len(lines))
         self.assertRegex(lines[0], r"^\d\d:\d\d:\d\d \| load [\d. ]+ \| user \d+%, system \d+%, idle \d+%, steal \d+% \| ")
+        self.assertRegex(lines[0], r"\[%d\] [\d.]+ cores" % spinner, "the process that keeps computing is named")
 
     def test_the_threads_that_used_the_most_are_shown_with_their_stacks(self):
         dumps = [DUMP % ("100.00ms", "1000.00ms", "5.00ms"), DUMP % ("101.00ms", "3000.00ms", "505.00ms")]
