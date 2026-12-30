@@ -2,18 +2,29 @@
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[3] / ".github" / "scripts" / "edt_health.py"
 SPIN = "while True: pass"
+
+
+def proc(parent, cpu, reaped=0.0, start=1, zombie=False, name="python3"):
+    """A process as processes() gives it."""
+    return {"parent": parent, "name": name, "threads": 1, "start": start, "zombie": zombie, "cpu": cpu, "reaped": reaped}
+
+
+def busy(snapshot, *pids):
+    """A table where each of `pids` has used half a processor second more with every snapshot: one core while measured."""
+    return {100: proc(1, 0), **{pid: proc(100, 0.5 * snapshot, name="java") for pid in pids}}
 REST = "import time; time.sleep(600)"
 DUMP = '''2026-12-29 19:00:00
 Full thread dump OpenJDK 64-Bit Server VM:
@@ -57,21 +68,6 @@ class EdtHealthTest(unittest.TestCase):
             code = self.health.idle(pid)
         return code, out.getvalue()
 
-    def until_measured(self, count, folder):
-        """time.sleep for the module that, once `count` measurements have slept, leaves a file the work waits for:
-        the work ends between two measurements, wherever the scheduler puts them."""
-        done, real = [], time.sleep
-
-        def sleep(seconds):
-            real(seconds)
-            done.append(seconds)
-            if len(done) == count:
-                Path(folder, "rest").touch()
-        return sleep
-
-    def work_until_told(self, folder):
-        return "import os, time\nwhile not os.path.exists(%r): pass\ntime.sleep(600)\n" % str(Path(folder, "rest"))
-
     def test_a_process_that_never_rests_fails_and_is_named(self):
         code, out = self.idle(self.start(SPIN))
         self.assertEqual(1, code)
@@ -85,24 +81,83 @@ class EdtHealthTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertNotIn("measurement 2", out)
 
+    def snapshots(self, tables, run=None):
+        """The module sees `tables`, one a call of processes(), and a clock that only its sleep and `run` move."""
+        tables, clock = list(tables), [1000.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+        fake = mock.Mock(time=lambda: clock[0], sleep=sleep)
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(self.health, "processes", lambda: tables.pop(0)))
+        stack.enter_context(mock.patch.object(self.health, "time", fake))
+        stack.enter_context(mock.patch.object(self.health, "is_jvm", lambda pid: pid in (101, 102)))
+        if run:
+            stack.enter_context(mock.patch.object(self.health.subprocess, "run", lambda command, **_: run(command, clock)))
+        return stack
+
     def test_work_that_ends_is_waited_for(self):
-        with tempfile.TemporaryDirectory() as folder:
-            pid = self.start(self.work_until_told(folder))
-            with mock.patch.object(self.health.time, "sleep", self.until_measured(1, folder)):
-                code, out = self.idle(pid)
+        rested = {100: proc(1, 0), 101: proc(100, 0.5)}
+        with self.snapshots([busy(0, 101), busy(1, 101), rested, rested]):
+            code, out = self.idle(100)
         self.assertEqual(0, code, out)
-        self.assertRegex(out, r"\(measurement 1\): python")
+        self.assertIn("(measurement 1): java[101] 1.00 cores", out)
         self.assertIn("(measurement 2): nothing", out)
 
     def test_work_that_ends_in_the_last_measurement_is_no_failure(self):
-        with tempfile.TemporaryDirectory() as folder:
-            pid = self.start(self.work_until_told(folder))
-            with mock.patch.object(self.health.time, "sleep", self.until_measured(2, folder)):
-                code, out = self.idle(pid)
+        rested = {100: proc(1, 0), 101: proc(100, 1.0)}
+        dumps = lambda command, clock: mock.Mock(stdout=DUMP % ("1.00ms", "1.00ms", "1.00ms"))  # noqa: E731
+        with self.snapshots([busy(0, 101), busy(1, 101), busy(1, 101), busy(2, 101), rested, rested], dumps):
+            code, out = self.idle(100)
         self.assertEqual(0, code, out)
-        self.assertRegex(out, r"\(measurement 2\): python")
+        self.assertIn("(measurement 2): java[101] 1.00 cores", out)
         self.assertIn("(measurement 3, to confirm): nothing", out)
         self.assertNotIn("::error", out)
+
+    def test_each_jvm_is_timed_from_its_own_thread_dump(self):
+        calls = []
+
+        def run(command, clock):
+            calls.append(command[1])
+            if calls == ["101", "102"]:
+                clock[0] += 30  # the first dump of the second JVM takes 30 seconds
+            first = calls.count(command[1]) == 1
+            return mock.Mock(stdout=DUMP % ("1.00ms", "1000.00ms" if first else "3000.00ms", "1.00ms"))
+        with self.snapshots([busy(i, 101, 102) for i in range(6)], run):
+            code, out = self.idle(100)
+        self.assertEqual(1, code, out)
+        # 2 seconds of the worker: the first JVM over the slow dump and the window, the second over the window alone.
+        self.assertIn("the busiest threads of java[101]:\n  0.07 cores: Worker", out)
+        self.assertIn("the busiest threads of java[102]:\n  4.00 cores: Worker", out)
+
+    def test_a_child_reaped_by_a_child_that_was_reaped_counts_only_within_the_window(self):
+        # A -> B -> C; C uses one second more, B reaps C, then A reaps B: A's reaped time holds both whole lives.
+        before = {100: proc(1, 0), 101: proc(100, 0), 102: proc(101, 2), 103: proc(102, 10)}
+        after = {100: proc(1, 0), 101: proc(100, 0, reaped=2 + 11)}
+        self.assertAlmostEqual(1.0, self.health.tree_cores(100, before, after, 1.0))
+
+    def test_a_process_that_got_the_pid_of_another_counts_from_its_start(self):
+        before = {100: proc(1, 0), 200: proc(1, 10, start=5, name="other")}
+        after = {100: proc(1, 0), 200: proc(100, 1, start=50, name="java")}
+        self.assertAlmostEqual(1.0, self.health.tree_cores(100, before, after, 1.0))
+        self.assertAlmostEqual(1.0, self.health.cores(before, after, 1.0)[200])
+
+    def test_a_child_that_exited_unreaped_keeps_its_time_out_of_its_parents(self):
+        before = {100: proc(1, 0), 101: proc(100, 0), 102: proc(101, 0.8)}
+        after = {100: proc(1, 0), 101: proc(100, 0.98), 102: proc(101, 0.8, zombie=True)}
+        self.assertAlmostEqual(0.98, self.health.tree_cores(100, before, after, 1.0))
+
+    def test_a_process_that_left_the_tree_takes_none_of_its_past_away(self):
+        before = {100: proc(1, 0), 101: proc(100, 5), 102: proc(100, 50)}
+        after = {100: proc(1, 0), 101: proc(100, 6), 102: proc(1, 51)}
+        self.assertAlmostEqual(1.0, self.health.tree_cores(100, before, after, 1.0))
+
+    def test_work_in_short_children_that_end_within_the_window_counts(self):
+        # Each worker computes for 80 ms and is reaped at once, so no snapshot ever holds it.
+        worker = "import time\nend = time.time() + 0.08\nwhile time.time() < end: pass"
+        code, out = self.idle(self.start("import subprocess, sys\nwhile True: subprocess.run([sys.executable, '-c', %r])" % worker))
+        self.assertEqual(1, code, out)
+        self.assertNotIn("(measurement 1): nothing", out)
 
     def test_the_busiest_threads_of_a_jvm_are_shown_whatever_its_process_is_called(self):
         # The native Eclipse launcher hosts the JVM in a process called eclipse; here a Python process stands for it.
