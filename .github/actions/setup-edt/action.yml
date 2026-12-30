@@ -8,8 +8,8 @@ description: >
 
   Prereq: the caller must already have built the MCP plugin p2 repository
   (mvn ... in mcp/), i.e. `plugin-repo` exists. The action exports `edt_pid`
-  (the EDT process id) and `edt_scope` (the mark every process of EDT carries), so the caller can stop it
-  with `.github/scripts/stop-edt.sh "${edt_scope:-}"` in an `if: always()` step.
+  (the process EDT runs below) and `edt_scope` (the folder of that process), so the caller can stop it
+  with `python3 .github/scripts/edt_scope.py stop "${edt_scope:-}"` in an `if: always()` step.
 
 inputs:
   port:
@@ -265,10 +265,10 @@ runs:
         # phase, and the imported projects stay 'not_available' forever (never index). Passing
         # -vmargs on the command line REPLACES the eclipse.ini -vmargs block, so the required
         # osgi/log4j flags are repeated here too.
-        # Every process EDT starts carries this mark, so Stop EDT ends them all and nothing else (stop-edt.sh).
-        edt_scope=$(cat /proc/sys/kernel/random/uuid)
+        # Every process EDT starts stays below edt_scope.py, so Stop EDT ends them all and nothing else.
+        edt_scope=$(mktemp -d "$RUNNER_TEMP/edt-scope.XXXXXX")
         echo "edt_scope=$edt_scope" >> "$GITHUB_ENV"
-        EDT_SCOPE="$edt_scope" setsid xvfb-run -a -s "-screen 0 1920x1080x24" \
+        python3 "$GITHUB_WORKSPACE/.github/scripts/edt_scope.py" run "$edt_scope" xvfb-run -a -s "-screen 0 1920x1080x24" \
           "$ECLIPSE/eclipse" -data "$WS" -clean -nosplash -consoleLog \
           --launcher.suppressErrors \
           -vmargs \

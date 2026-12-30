@@ -2,18 +2,17 @@
 
 import os
 from pathlib import Path
-import shutil
-import signal
-import subprocess
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
-import uuid
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SCRIPT = ROOT / ".github/scripts/stop-edt.sh"
+SCRIPT = ROOT / ".github/scripts/edt_scope.py"
 # What xvfb-run does: it starts a display, runs its command as a child and cleans up when the command ends.
 WRAPPER = """#!/bin/bash
 cd "$(dirname "$0")"
@@ -31,136 +30,187 @@ wait
 
 
 def alive(pid):
-    state = Path("/proc/%d/stat" % pid)
-    return state.exists() and state.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    try:
+        return Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
 
 
-@unittest.skipUnless(Path("/proc/self/stat").exists() and shutil.which("pgrep"), "the script runs on the Linux runners")
+def session(pid):
+    return int(Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[3])
+
+
+def numbers(path):
+    return [int(line) for line in path.read_text().split()] if path.exists() else []
+
+
+@unittest.skipUnless(sys.platform == "linux", "the scope runs on the Linux runners")
 class StopEdtTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        self.scope = self.folder / "scope"
+        self.scope.mkdir()
 
     def start(self, java):
-        """A stand-in for `xvfb-run ... eclipse ...`; the JVM is a program with that name."""
+        """`edt_scope.py run` over a stand-in for `xvfb-run ... eclipse ...`; the JVM is a program with that name."""
         for name, text in {"xvfb-run": WRAPPER, "launcher": LAUNCHER, "java": java}.items():
             (self.folder / name).write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
             (self.folder / name).chmod(0o755)
-        self.scope = str(uuid.uuid4())
-        wrapper = subprocess.Popen([str(self.folder / "xvfb-run")], start_new_session=True,
-                                   env=dict(os.environ, EDT_SCOPE=self.scope))
-        self.addCleanup(wrapper.wait)
-        self.addCleanup(self.kill_group, wrapper.pid)
-        return wrapper, self.recorded(2)
+        scope = subprocess.Popen([sys.executable, str(SCRIPT), "run", str(self.scope), str(self.folder / "xvfb-run")])
+        self.addCleanup(self.end, scope)
+        return self.until(lambda: (self.folder / "ready").exists() and len(numbers(self.folder / "pids")) >= 2,
+                          "the stand-in did not start") or numbers(self.folder / "pids")
 
-    def recorded(self, count):
-        """The pids the stand-in wrote down, once there are `count` of them and it is ready."""
-        pids = self.folder / "pids"
-        end = time.monotonic() + 20
-        while not ((self.folder / "ready").exists() and pids.exists() and len(pids.read_text().split()) >= count):
-            self.assertLess(time.monotonic(), end, "the stand-in did not start")
+    def end(self, scope):
+        """What a failed test left: the scope and all below it."""
+        if scope.poll() is None:
+            (self.scope / "stop").touch()
+            try:
+                scope.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                scope.kill()
+                scope.wait()
+
+    def until(self, condition, message, seconds=20):
+        end = time.monotonic() + seconds
+        while not condition():
+            self.assertLess(time.monotonic(), end, message)
             time.sleep(0.05)
-        return [int(line) for line in pids.read_text().split()]
-
-    @staticmethod
-    def kill_group(pid):
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
     def stop(self, *args, seconds="3"):
-        """The script's whole output, both streams."""
-        env = dict(os.environ, EDT_STOP_SECONDS=seconds)
-        env.pop("EDT_SCOPE", None)
-        run = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+        """The stop step's whole output, both streams."""
+        run = subprocess.run([sys.executable, str(SCRIPT), "stop", *args], env=dict(os.environ, EDT_STOP_SECONDS=seconds),
+                             capture_output=True, text=True, timeout=90)
         self.assertEqual(0, run.returncode, run.stderr)
         return run.stdout + run.stderr
 
     def test_edt_and_the_display_end_and_the_wrapper_cleans_up(self):
-        wrapper, pids = self.start(Path(shutil.which("sleep")).read_bytes())
-        out = self.stop(self.scope)
-        self.assertIn("nothing left running", out)
-        self.assertNotIn("::warning::", out)
+        pids = self.start(Path(shutil.which("sleep")).read_bytes())
+        out = self.stop(str(self.scope))
+        self.assertEqual("[edt] stopping EDT\n[edt] stopped, nothing left running\n", out)
         self.assertEqual([], [p for p in pids if alive(p)])
-        self.assertTrue((self.folder / "cleaned").exists(), "the wrapper ended by itself and removed what it had made")
+        self.assertTrue((self.folder / "cleaned").exists(), "the JVM ended first, so the wrapper removed what it had made")
 
     def test_an_edt_that_does_not_end_is_killed_and_named(self):
-        _, pids = self.start("#!/bin/bash\ntrap '' TERM\ntouch ready\nwhile :; do sleep 0.2; done\n")
-        out = self.stop(self.scope)
-        self.assertRegex(out, r"::warning::.*\bjava\b")
-        time.sleep(0.5)
-        self.assertEqual(2, len(pids), "the display and java")
+        pids = self.start("#!/bin/bash\ntrap '' TERM\ntouch ready\nwhile :; do sleep 0.2; done\n")
+        out = self.stop(str(self.scope), seconds="1")
+        self.assertRegex(out, r"::warning::EDT did not stop by itself within 1 seconds; killed: .*\bjava\[%d\]" % pids[1])
+        self.assertTrue(out.endswith("[edt] stopped, nothing left running\n"), out)
         self.assertEqual([], [p for p in pids if alive(p)])
 
-    def test_a_process_started_while_edt_stops_is_stopped_too(self):
-        # On TERM the JVM starts a worker and exits at once, so the worker is left without a parent.
-        _, pids = self.start("#!/bin/bash\ntrap 'sleep 300 & echo $! >> pids; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
-        out = self.stop(self.scope)
-        time.sleep(0.5)
-        everything = [int(line) for line in (self.folder / "pids").read_text().split()]
-        self.assertEqual(3, len(everything), "the display, java and the worker")
-        self.assertEqual([], [p for p in everything if alive(p)], out)
+    def test_a_process_that_left_the_session_and_the_environment_is_stopped_too(self):
+        # A helper with a session of its own and no environment: nothing about it says that EDT started it.
+        self.start("#!/bin/bash\nsetsid -f env -i /bin/sh -c 'echo $$ > helper; exec /bin/sleep 300'\n"
+                   "touch ready\nwhile :; do sleep 0.1; done\n")
+        helper = self.folder / "helper"
+        self.until(lambda: numbers(helper) and Path("/proc/%d/comm" % numbers(helper)[0]).read_text().strip() == "sleep",
+                   "the helper did not start")
+        helper = numbers(helper)[0]
+        self.assertNotEqual(session(numbers(self.folder / "pids")[1]), session(helper), "the helper left EDT's session")
+        self.assertEqual(b"", Path("/proc/%d/environ" % helper).read_bytes(), "and has no environment")
+        out = self.stop(str(self.scope), seconds="1")
+        self.assertTrue(out.endswith("[edt] stopped, nothing left running\n"), out)
+        self.assertFalse(alive(helper), out)
 
-    def test_a_process_of_the_session_without_the_mark_is_stopped_too(self):
-        # A helper started with another environment loses the mark but stays in EDT's session, also once its parent is gone.
-        self.start("#!/bin/bash\ntrap 'env -u EDT_SCOPE sleep 300 & echo $! >> pids; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
-        out = self.stop(self.scope)
-        time.sleep(0.5)
-        everything = [int(line) for line in (self.folder / "pids").read_text().split()]
-        self.assertEqual(3, len(everything), "the display, java and the helper")
-        self.assertEqual([], [p for p in everything if alive(p)], out)
-
-    def test_the_launch_hands_its_mark_to_the_stop_step(self):
-        """The lines of each launch step that make the mark and pass it on, run as they are."""
-        for name in (".github/workflows/e2e-tests.yml", ".github/actions/setup-edt/action.yml"):
-            with self.subTest(name):
-                text = (ROOT / name).read_text(encoding="utf-8").splitlines()
-                at = next(i for i, line in enumerate(text) if "Every process EDT starts carries this mark" in line)
-                lines = [line.strip() for line in text[at + 1:at + 4]]
-                self.assertTrue(lines[2].startswith('EDT_SCOPE="$edt_scope" setsid xvfb-run '), lines)
-                env_file = self.folder / ("env-" + Path(name).stem)
-                script = "\n".join(lines[:2] + ['echo "launched=$edt_scope" > "%s.launch"' % env_file])
-                subprocess.run(["bash", "-c", script], env=dict(os.environ, GITHUB_ENV=str(env_file)), check=True, timeout=30)
-                written = env_file.read_text().split()
-                self.assertEqual(1, len(written), written)
-                self.assertRegex(written[0], r"^edt_scope=[0-9a-f-]{36}$")
-                self.assertEqual("launched=" + written[0].split("=", 1)[1], Path(str(env_file) + ".launch").read_text().strip(),
-                                 "the mark the stop step gets is the one the launch passes to EDT")
+    def test_a_chain_of_processes_each_started_as_the_last_one_ends_is_followed_to_the_end(self):
+        # Each relay starts the next one in a session of its own and ends, all through the stop and the kill.
+        relay = self.folder / "relay"
+        relay.write_text('#!/bin/bash\necho $$ >> "$(dirname "$0")/relays"\n'
+                         '[ "$1" -gt 0 ] && setsid "$0" $(($1 - 1)) &\nsleep 0.05\n')
+        relay.chmod(0o755)
+        self.start("#!/bin/bash\n%s 80 &\ntouch ready\nwhile :; do sleep 0.1; done\n" % relay)
+        out = self.stop(str(self.scope), seconds="2")
+        self.assertTrue(out.endswith("[edt] stopped, nothing left running\n"), out)
+        relays = numbers(self.folder / "relays")
+        self.assertGreater(len(relays), 10, "the chain was handed on while EDT was stopped")
+        self.assertEqual([], [p for p in relays + numbers(self.folder / "pids") if alive(p)], out)
 
     def test_an_edt_that_ends_within_the_wait_is_no_warning(self):
-        self.start("#!/bin/bash\ntrap 'sleep 0.2; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
-        out = self.stop(self.scope, seconds="1")
-        self.assertIn("nothing left running", out)
-        self.assertNotIn("::warning::", out)
+        self.start("#!/bin/bash\ntrap 'sleep 0.5; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n")
+        self.assertEqual("[edt] stopping EDT\n[edt] stopped, nothing left running\n", self.stop(str(self.scope), seconds="1"))
 
-    def test_a_process_without_the_mark_is_never_signalled(self):
-        # A pid used again by another program, or another EDT on the runner, carries no mark or another one.
-        foreign = subprocess.Popen(["sleep", "300"], env=dict(os.environ, EDT_SCOPE=str(uuid.uuid4())))
+    def test_a_process_outside_the_scope_is_never_signalled(self):
+        foreign = subprocess.Popen(["sleep", "300"])
         self.addCleanup(foreign.wait)
         self.addCleanup(foreign.kill)
-        _, pids = self.start(Path(shutil.which("sleep")).read_bytes())
-        self.stop(self.scope)
-        self.assertTrue(alive(foreign.pid), "a process of another mark lives on")
+        pids = self.start("#!/bin/bash\ntrap '' TERM\ntouch ready\nwhile :; do sleep 0.2; done\n")
+        self.stop(str(self.scope), seconds="1")
+        self.assertTrue(alive(foreign.pid), "a process EDT did not start lives on, through the kill too")
         self.assertEqual([], [p for p in pids if alive(p)])
 
     def test_an_edt_that_was_never_started_or_has_exited_is_not_an_error(self):
-        for args in ([""], [], [str(uuid.uuid4())]):
+        for args in ([""], [], [str(self.folder / "never")]):
             with self.subTest(args=args):
-                out = self.stop(*args)
-                self.assertEqual("[edt] nothing to stop: EDT was not started or has already exited\n", out)
+                self.assertEqual("[edt] nothing to stop: EDT was not started\n", self.stop(*args))
+        scope = subprocess.run([sys.executable, str(SCRIPT), "run", str(self.scope), "true"], timeout=30)
+        self.assertEqual(0, scope.returncode)
+        self.assertEqual("[edt] nothing to stop: EDT has already exited\n", self.stop(str(self.scope)))
+
+    def test_the_launch_step_as_written_hands_its_scope_to_the_stop_step(self):
+        """The launch lines of each workflow, run as written with stand-ins for xvfb-run and eclipse, then the stop step
+        as written, in a fresh environment that holds only what the launch wrote to GITHUB_ENV."""
+        tools = self.folder / "bin"
+        tools.mkdir()
+        (tools / "xvfb-run").write_text('#!/bin/bash\nwhile [ "${1#-}" != "$1" ]; do [ "$1" = -s ] && shift; shift; done\n'
+                                        'sleep 300 &\necho $! >> "$PIDS"\ntrap "kill $!" EXIT\n"$@"\n')
+        (tools / "xvfb-run").chmod(0o755)
+        for case, payload, expected in (
+                ("a running EDT", 'sleep 300 &\necho $! >> "$PIDS"\ntouch "$PIDS.ready"\nwait\n',
+                 "[edt] stopping EDT\n[edt] stopped, nothing left running\n"),
+                ("an EDT that fails after it started", 'touch "$PIDS.ready"\nexit 13\n',
+                 "[edt] nothing to stop: EDT has already exited\n"),
+                ("no EDT to start", None, "[edt] nothing to stop: EDT has already exited\n")):
+            for workflow in (".github/workflows/e2e-tests.yml", ".github/actions/setup-edt/action.yml"):
+                with self.subTest(case, workflow=workflow):
+                    run = self.folder / ("%d-%s" % (len(case), Path(workflow).stem))
+                    (run / "eclipse").mkdir(parents=True)
+                    if payload is not None:
+                        (run / "eclipse" / "eclipse").write_text("#!/bin/bash\n" + payload)
+                        (run / "eclipse" / "eclipse").chmod(0o755)
+                    pids, env_file = run / "pids", run / "github-env"
+                    env = dict(os.environ, PATH="%s:%s" % (tools, os.environ["PATH"]), GITHUB_ENV=str(env_file),
+                               RUNNER_TEMP=str(run), GITHUB_WORKSPACE=str(ROOT), ECLIPSE=str(run / "eclipse"),
+                               WS=str(run / "ws"), LOG=str(run / "edt.log"), PIDS=str(pids), JACOCO_AGENT="agent.jar",
+                               EDT_JAVA="25")
+                    subprocess.run(["bash", "-e", "-c", self.launch_lines(workflow)], env=env, cwd=ROOT, check=True, timeout=30)
+                    written = dict(line.split("=", 1) for line in env_file.read_text().split())
+                    self.assertEqual({"edt_scope", "edt_pid"}, set(written), written)
+                    report = Path(written["edt_scope"]) / "report"
+                    self.until(lambda: Path(str(pids) + ".ready").exists() or report.exists(), "the stand-in did not start")
+                    if payload is None or "exit" in payload:
+                        self.until(report.exists, "the scope did not end with EDT")
+                    out = self.stop_step(workflow, {"PATH": os.environ["PATH"], "edt_scope": written["edt_scope"]})
+                    self.assertEqual(expected, out)
+                    self.assertEqual([], [p for p in numbers(pids) + [int(written["edt_pid"])] if alive(p)], out)
+
+    def launch_lines(self, workflow):
+        """The lines of a launch step from the scope's comment to the export of edt_pid, as bash runs them."""
+        text = (ROOT / workflow).read_text(encoding="utf-8").splitlines()
+        at = next(i for i, line in enumerate(text) if "Every process EDT starts stays below edt_scope.py" in line)
+        last = next(i for i in range(at, len(text)) if text[i].strip() == 'echo "edt_pid=$!" >> "$GITHUB_ENV"')
+        return "\n".join(line.strip() for line in text[at:last + 1]).replace("${{ inputs.java-runtime }}", "25")
+
+    def stop_step(self, workflow, env):
+        """The Stop EDT step of the job that starts EDT this way, run as written."""
+        caller = ".github/workflows/conformance.yml" if "setup-edt" in workflow else workflow
+        text = (ROOT / caller).read_text(encoding="utf-8").replace("\r\n", "\n")
+        command = re.search(r"- name: Stop EDT\n\s+if: always\(\)\n\s+run: (.+)\n", text)[1]
+        run = subprocess.run(["bash", "-c", command], env=env, cwd=ROOT, capture_output=True, text=True, timeout=90)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return run.stdout + run.stderr
 
     def test_every_workflow_that_starts_edt_stops_it_this_way(self):
-        stop = '      - name: Stop EDT\n        if: always()\n        run: bash .github/scripts/stop-edt.sh "${edt_scope:-}"\n'
-        launch = 'EDT_SCOPE="$edt_scope" setsid xvfb-run '
+        stop = '      - name: Stop EDT\n        if: always()\n        run: python3 .github/scripts/edt_scope.py stop "${edt_scope:-}"\n'
         action = (ROOT / ".github/actions/setup-edt/action.yml").read_text(encoding="utf-8")
-        self.assertEqual(1, action.count(launch), "setup-edt marks what it starts")
-        for name, start in (("e2e-tests.yml", launch), ("conformance.yml", "uses: ./.github/actions/setup-edt")):
+        self.assertEqual(1, action.count('/.github/scripts/edt_scope.py" run "$edt_scope" xvfb-run '), "setup-edt starts EDT below the scope")
+        for name, start in (("e2e-tests.yml", 'python3 .github/scripts/edt_scope.py run "$edt_scope" xvfb-run '),
+                            ("conformance.yml", "uses: ./.github/actions/setup-edt")):
             with self.subTest(name):
-                text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
                 self.assertEqual(1, text.count(start), "EDT is started once")
-                self.assertEqual(1, text.count(stop), "and stopped once, by its mark")
+                self.assertEqual(1, text.count(stop), "and stopped once, through its scope")
                 self.assertEqual(1, text.count("name: Stop EDT"))
                 job = self.job(text, text.index(start))
                 self.assertEqual(job, self.job(text, text.index(stop)), "in the job that starts it")
