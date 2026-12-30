@@ -15,13 +15,16 @@ set -uo pipefail
 
 scope=${1:-}
 
+# Whether process $1 carries the mark. grep reads the file itself: a pipe into `grep -q` may fail under pipefail
+# when grep stops reading early, and a file of another user's process is not readable.
+carries() { grep -qzxF "EDT_SCOPE=$scope" "/proc/$1/environ" 2>/dev/null; }
 # The live processes that carry the mark, as "pid ppid name", one per line.
 marked() {
   local dir pid
   [ -n "$scope" ] || return 0
   for dir in /proc/[0-9]*; do
     pid=${dir#/proc/}
-    tr '\0' '\n' <"$dir/environ" 2>/dev/null | grep -qxF "EDT_SCOPE=$scope" || continue
+    carries "$pid" || continue
     ps -o pid=,ppid=,stat=,comm= -p "$pid" 2>/dev/null | awk '$3 !~ /^Z/ { print $1, $2, $4 }'
   done
 }
@@ -30,7 +33,7 @@ signal() {
   local sig=$1 pid
   shift
   for pid in "$@"; do
-    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxF "EDT_SCOPE=$scope" && kill "-$sig" "$pid" 2>/dev/null
+    carries "$pid" && kill "-$sig" "$pid" 2>/dev/null
   done
 }
 
