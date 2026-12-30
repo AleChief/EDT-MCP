@@ -1,5 +1,6 @@
 """The Stop EDT steps end EDT itself and all it started, not only the xvfb-run script (issue #1679)."""
 
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -18,6 +20,16 @@ WRAPPER = """#!/bin/bash
 cd "$(dirname "$0")"
 sleep 300 &
 echo $! >> pids
+trap "kill $!; touch cleaned" EXIT
+./launcher
+"""
+# The same, with a display that tells whether it was signalled before the JVM had ended, and a wrapper that tells
+# whether it was signalled at all: EDT's JVM must end first, and the wrapper end its display itself.
+ORDERED_WRAPPER = """#!/bin/bash
+cd "$(dirname "$0")"
+bash -c 'trap "[ -e jvm-ended ] || touch display-early; exit 0" TERM; while :; do sleep 0.1; done' &
+echo $! >> pids
+trap "touch wrapper-signalled" TERM
 trap "kill $!; touch cleaned" EXIT
 ./launcher
 """
@@ -53,9 +65,9 @@ class StopEdtTest(unittest.TestCase):
         self.scope = self.folder / "scope"
         self.scope.mkdir()
 
-    def start(self, java):
+    def start(self, java, wrapper=WRAPPER):
         """`edt_scope.py run` over a stand-in for `xvfb-run ... eclipse ...`; the JVM is a program with that name."""
-        for name, text in {"xvfb-run": WRAPPER, "launcher": LAUNCHER, "java": java}.items():
+        for name, text in {"xvfb-run": wrapper, "launcher": LAUNCHER, "java": java}.items():
             (self.folder / name).write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
             (self.folder / name).chmod(0o755)
         scope = subprocess.Popen([sys.executable, str(SCRIPT), "run", str(self.scope), str(self.folder / "xvfb-run")],
@@ -93,6 +105,17 @@ class StopEdtTest(unittest.TestCase):
         self.assertEqual("[edt] stopping EDT\n[edt] stopped, nothing left running\n", out)
         self.assertEqual([], [p for p in pids if alive(p)])
         self.assertTrue((self.folder / "cleaned").exists(), "the JVM ended first, so the wrapper removed what it had made")
+
+    def test_the_jvm_ends_before_the_display_or_the_wrapper_is_signalled(self):
+        pids = self.start("#!/bin/bash\ntrap 'sleep 0.5; touch jvm-ended; exit 0' TERM\ntouch ready\nwhile :; do sleep 0.1; done\n",
+                          ORDERED_WRAPPER)
+        out = self.stop(str(self.scope), seconds="5")
+        self.assertEqual("[edt] stopping EDT\n[edt] stopped, nothing left running\n", out)
+        self.assertTrue((self.folder / "jvm-ended").exists(), "the JVM was asked to stop")
+        self.assertFalse((self.folder / "display-early").exists(), "the display was signalled while the JVM still ran")
+        self.assertFalse((self.folder / "wrapper-signalled").exists(), "the wrapper was signalled")
+        self.assertTrue((self.folder / "cleaned").exists(), "the wrapper ended its display itself")
+        self.assertEqual([], [p for p in pids if alive(p)])
 
     def test_an_edt_that_does_not_end_is_killed_and_named(self):
         pids = self.start("#!/bin/bash\ntrap '' TERM\ntouch ready\nwhile :; do sleep 0.2; done\n")
@@ -148,6 +171,23 @@ class StopEdtTest(unittest.TestCase):
         scope = subprocess.run([sys.executable, str(SCRIPT), "run", str(self.scope), "true"], timeout=30)
         self.assertEqual(0, scope.returncode)
         self.assertEqual("[edt] nothing to stop: EDT has already exited\n", self.stop(str(self.scope)))
+
+    def test_a_scope_that_starts_after_the_stop_step_starts_nothing(self):
+        # The launch step exports the scope's folder before the scope publishes its pid; the job may be cancelled between.
+        self.assertEqual("[edt] nothing to stop: EDT was not started\n", self.stop(str(self.scope)))
+        scope = subprocess.Popen([sys.executable, str(SCRIPT), "run", str(self.scope), "sleep", "300"])
+        self.addCleanup(self.end, scope)
+        self.assertEqual(0, scope.wait(timeout=30), "the scope started EDT after the stop step had run")
+        self.assertEqual("[edt] nothing to stop: EDT was not started\n", (self.scope / "report").read_text())
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 0)() == 0, "root writes into a read-only folder")
+    def test_a_stop_step_that_cannot_write_is_a_warning_and_no_failure(self):
+        (self.scope / "pid").write_text("%d\n" % os.getpid())
+        self.scope.chmod(0o555)
+        self.addCleanup(self.scope.chmod, 0o755)
+        out = self.stop(str(self.scope))
+        self.assertRegex(out, r"^::warning::EDT could not be stopped: Permission denied; what EDT started may still run\n$")
+        self.assertNotIn(str(self.scope), out, "no path of the runner in the job's log")
 
     def test_the_launch_step_as_written_hands_its_scope_to_the_stop_step(self):
         """The launch lines of each workflow, run as written with stand-ins for xvfb-run and eclipse, then the stop step
@@ -229,3 +269,47 @@ class StopEdtTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def scope_module():
+    spec = importlib.util.spec_from_file_location("edt_scope", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class HeldTest(unittest.TestCase):
+    """held() over a made-up process table: what /proc and the pidfds say at each read is the test's to choose."""
+
+    def held(self, table, parents, reaped_after_read=()):
+        module, me = scope_module(), os.getpid()
+        reaped, closed = set(), []
+
+        def parent_of(pid):
+            parent = parents[pid]
+            reaped.update(p for p in reaped_after_read if p != pid)  # these end and are reaped once this read is done
+            return parent
+        with mock.patch.object(module.os, "pidfd_open", lambda pid: 1000 + pid, create=True), \
+                mock.patch.object(module.os, "close", closed.append), \
+                mock.patch.object(module, "parent_of", parent_of), \
+                mock.patch.object(module, "alive", lambda handle: handle - 1000 not in reaped):
+            taken = module.held({pid: (name, parent if parent != "me" else me) for pid, (name, parent) in table.items()})
+        return {pid: name for pid, (name, _) in taken.items()}, closed
+
+    def test_the_processes_below_are_taken_through_their_parents(self):
+        me = os.getpid()
+        taken, _ = self.held({200: ("xvfb-run", "me"), 300: ("java", 200), 400: ("sleep", 999)}, {200: me, 300: 200, 400: 999})
+        self.assertEqual({200: "xvfb-run", 300: "java"}, taken)
+
+    def test_a_parent_reaped_while_its_child_was_read_takes_nothing_below_it(self):
+        # 300's parent pid read 200, but 200 was reaped right after: that pid may have been another process's when
+        # it was read, so 300 may be a process outside the scope, and it is not signalled.
+        me = os.getpid()
+        taken, closed = self.held({200: ("launcher", "me"), 300: ("sleep", 200)}, {200: me, 300: 200}, reaped_after_read={200})
+        self.assertEqual({200: "launcher"}, taken)
+        self.assertIn(1300, closed, "the pidfd of what is not taken is closed")
+
+    def test_a_process_reaped_while_it_was_read_is_not_taken(self):
+        me = os.getpid()
+        taken, _ = self.held({200: ("launcher", "me"), 300: ("sleep", 200)}, {200: me, 300: 200}, reaped_after_read={300})
+        self.assertEqual({200: "launcher"}, taken)

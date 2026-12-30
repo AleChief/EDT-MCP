@@ -7,11 +7,12 @@
 The scope is a child subreaper (prctl PR_SET_CHILD_SUBREAPER): when a process below it ends, the kernel hands that
 process's children to the scope instead of to init, whatever session or environment they have. So all EDT starts stays
 below the scope, and once waitpid says the scope has no child left, nothing EDT started runs: no listing of processes
-is taken for proof. A process is signalled through a pidfd and only while it runs below the scope, so a pid that
-another program got in the meantime is never signalled.
+is taken for proof. A process is signalled only through a pidfd, and only once a chain of held processes from the scope
+down to it shows it below the scope, so a pid that another program got in the meantime is never signalled.
 
 The stop step signals nobody. It leaves DIR/stop and waits for DIR/report, which the scope writes when the last process
-has ended.
+has ended. It leaves DIR/stop before it looks for the scope, and the scope looks for DIR/stop after it has published
+its pid and before it starts EDT, so a scope that starts late starts nothing. The stop step never fails the job.
 """
 import ctypes
 import os
@@ -39,49 +40,55 @@ def processes():
     return found
 
 
-def below(table):
-    """The processes of `table` that run below this one."""
-    tree, frontier = {}, [os.getpid()]
+def parent_of(pid):
+    with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as stat:
+        return int(stat.read().rsplit(")", 1)[1].split()[1])
+
+
+def alive(handle):
+    """Whether the process a pidfd holds has not been reaped: until it is, its pid is given to no other process."""
+    try:
+        signal.pidfd_send_signal(handle, 0)
+        return True
+    except OSError:
+        return False
+
+
+def held(table):
+    """{pid: (name, pidfd)} of the processes of `table` proved to run below this one, from the top down.
+
+    A process is taken when, with a pidfd of it open, its parent read from /proc is a process already taken, and
+    afterwards neither of the two has been reaped: so the read was of that very process, and the parent pid it gave
+    still belonged to the taken parent. A process below a subreaper stays below it, so what is taken stays below.
+    The caller closes the pidfds."""
+    me, taken, frontier = os.getpid(), {}, [os.getpid()]
     while frontier:
         parent = frontier.pop()
         for pid, (name, ppid) in table.items():
-            if ppid == parent and pid not in tree:
-                tree[pid] = name
+            if ppid != parent or pid in taken:
+                continue
+            try:
+                handle = os.pidfd_open(pid)
+            except OSError:
+                continue
+            try:
+                ok = parent_of(pid) == parent and alive(handle) and (parent == me or alive(taken[parent][1]))
+            except (OSError, IndexError, ValueError):
+                ok = False
+            if ok:
+                taken[pid] = (name, handle)
                 frontier.append(pid)
-    return tree
+            else:
+                os.close(handle)
+    return taken
 
 
-def is_below(pid):
-    """Whether `pid` runs below this process now. A process below a subreaper stays below it, and no other process
-    can come below it, so a parent read that is already stale only makes this answer no."""
-    me = os.getpid()
-    for _ in range(4096):
+def signal_all(tree, pids, sig):
+    for pid in pids:
         try:
-            with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as stat:
-                pid = int(stat.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, IndexError, ValueError):
-            return False
-        if pid == me:
-            return True
-        if pid <= 1:
-            return False
-    return False
-
-
-def send(pid, sig):
-    """Signals `pid` only if it is below this process: a pidfd holds that very process while it is checked, so a pid
-    that another program got in the meantime is never signalled."""
-    try:
-        handle = os.pidfd_open(pid)
-    except OSError:
-        return
-    try:
-        if is_below(pid):
-            signal.pidfd_send_signal(handle, sig)
-    except OSError:
-        pass
-    finally:
-        os.close(handle)
+            signal.pidfd_send_signal(tree[pid][1], sig)
+        except OSError:
+            pass
 
 
 def write(folder, name, text):
@@ -99,6 +106,9 @@ def run(folder, command):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: asked.append(True))
     write(folder, "pid", "%d\n" % os.getpid())
+    if os.path.exists(os.path.join(folder, "stop")):  # the stop step ran before this scope published its pid
+        write(folder, "report", "[edt] nothing to stop: EDT was not started\n")
+        return 0
     try:
         os.posix_spawnp(command[0], command, os.environ)
     except OSError as error:
@@ -115,17 +125,21 @@ def run(folder, command):
             stopping, seconds = time.monotonic(), asked_seconds(folder, seconds)
         if stopping is not None:
             table = processes()
-            tree = below(table)
-            if not asked_jvm:
-                # EDT's JVM first: it shuts EDT down, and xvfb-run then ends its display and cleans up after itself.
-                jvms = [pid for pid, name in tree.items() if name == "java" and tree.get(table[pid][1]) != "java"]
-                for pid in jvms or tree:
-                    send(pid, signal.SIGTERM)
-                asked_jvm = True
-            elif time.monotonic() - stopping >= seconds:
-                for pid, name in tree.items():
-                    killed.setdefault(pid, "%s[%d]" % (name, pid))
-                    send(pid, signal.SIGKILL)
+            tree = held(table)
+            try:
+                if not asked_jvm:
+                    # EDT's JVM first: it shuts EDT down, and xvfb-run then ends its display and cleans up after itself.
+                    names = {pid: name for pid, (name, _) in tree.items()}
+                    jvms = [pid for pid, name in names.items() if name == "java" and names.get(table[pid][1]) != "java"]
+                    signal_all(tree, jvms or list(tree), signal.SIGTERM)
+                    asked_jvm = True
+                elif time.monotonic() - stopping >= seconds:
+                    for pid, (name, _) in tree.items():
+                        killed.setdefault(pid, "%s[%d]" % (name, pid))
+                    signal_all(tree, list(tree), signal.SIGKILL)
+            finally:
+                for _, handle in tree.values():
+                    os.close(handle)
         time.sleep(POLL_SECONDS)
     if stopping is None:
         write(folder, "report", "[edt] nothing to stop: EDT has already exited\n")
@@ -158,14 +172,26 @@ def scope_runs(folder):
 
 
 def stop(folder):
-    report = os.path.join(folder, "report") if folder else ""
-    if not folder or not os.path.exists(os.path.join(folder, "pid")):
+    """Never fails the job: what it cannot do it says in a warning."""
+    try:
+        return stopping(folder)
+    except OSError as error:
+        print("::warning::EDT could not be stopped: %s; what EDT started may still run" % (error.strerror or type(error).__name__))
+        return 0
+
+
+def stopping(folder):
+    if not folder or not os.path.isdir(folder):
         print("[edt] nothing to stop: EDT was not started")
         return 0
+    report = os.path.join(folder, "report")
     if not os.path.exists(report):
-        print("[edt] stopping EDT", flush=True)
         seconds = float(os.environ.get("EDT_STOP_SECONDS", "30"))
         write(folder, "stop", "%g\n" % seconds)
+        if not os.path.exists(os.path.join(folder, "pid")):
+            print("[edt] nothing to stop: EDT was not started")
+            return 0
+        print("[edt] stopping EDT", flush=True)
         end = time.monotonic() + seconds + 15
         while not os.path.exists(report):
             if not scope_runs(folder):
