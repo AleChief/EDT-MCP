@@ -111,14 +111,14 @@ class EdtHealthTest(unittest.TestCase):
         self.assertNotIn("measurement 2", out)
 
     def snapshots(self, tables, run=None):
-        """The module sees `tables`, one a call of processes(), and a clock that only its sleep and `run` move."""
+        """The module sees `tables`, one a snapshot of the tree, and a clock that only its sleep and `run` move."""
         tables, clock = list(tables), [1000.0]
 
         def sleep(seconds):
             clock[0] += seconds
         fake = mock.Mock(time=lambda: clock[0], sleep=sleep)
         stack = ExitStack()
-        stack.enter_context(mock.patch.object(self.health, "processes", lambda: tables.pop(0)))
+        stack.enter_context(mock.patch.object(self.health, "snapshot", lambda root: tables.pop(0)))
         stack.enter_context(mock.patch.object(self.health, "time", fake))
         stack.enter_context(mock.patch.object(self.health, "is_jvm", lambda pid: pid in (101, 102)))
         if run:
