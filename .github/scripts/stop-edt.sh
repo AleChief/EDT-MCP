@@ -1,43 +1,60 @@
 #!/usr/bin/env bash
 # stop-edt.sh — stop the EDT a workflow started under xvfb-run, with everything it started, and check that it is gone.
 #
-# The pid a step gets for `xvfb-run ... eclipse ... &` is the xvfb-run script. A signal sent to it ends the script
-# alone and leaves EDT, its WebKit helpers and Xvfb running. The script cleans up after itself (Xvfb, its temporary
-# folder) when its command ends, so it is EDT's JVM that is stopped here.
+# A signal sent to the pid of `xvfb-run ... eclipse ... &` ends the script alone and leaves EDT, its WebKit helpers
+# and Xvfb running. So the launch step marks the processes instead: it starts xvfb-run with EDT_SCOPE=<a fresh uuid>,
+# and every process below it inherits the mark, also one started while EDT shuts down or one left without a parent.
+# A process without the mark is never signalled, so a pid used again by another program is safe. EDT's JVM is
+# stopped first; xvfb-run then cleans up after itself (Xvfb, its temporary folder) when its command ends.
 #
-# USAGE.  stop-edt.sh "$edt_pid"
-# An empty pid means that EDT was never started. Leftovers are killed and named in a warning; the step stays green,
-# because the verdict of the job is made before EDT is stopped.
+# USAGE.  stop-edt.sh "$edt_scope"
+# An empty mark, or a mark no process carries, means that EDT was never started or has already exited. Leftovers
+# are killed and named in a warning; the step stays green, because the verdict of the job is made before EDT is
+# stopped.
 set -uo pipefail
 
-root=${1:-}
-if [ -z "$root" ] || ! kill -0 "$root" 2>/dev/null; then
+scope=${1:-}
+
+# The live processes that carry the mark, as "pid ppid name", one per line.
+marked() {
+  local dir pid
+  [ -n "$scope" ] || return 0
+  for dir in /proc/[0-9]*; do
+    pid=${dir#/proc/}
+    tr '\0' '\n' <"$dir/environ" 2>/dev/null | grep -qxF "EDT_SCOPE=$scope" || continue
+    ps -o pid=,ppid=,stat=,comm= -p "$pid" 2>/dev/null | awk '$3 !~ /^Z/ { print $1, $2, $4 }'
+  done
+}
+# Signal $1 to the pids that follow, each only if it still carries the mark.
+signal() {
+  local sig=$1 pid
+  shift
+  for pid in "$@"; do
+    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxF "EDT_SCOPE=$scope" && kill "-$sig" "$pid" 2>/dev/null
+  done
+}
+
+all=$(marked)
+if [ -z "$all" ]; then
   echo "[edt] nothing to stop: EDT was not started or has already exited"
   exit 0
 fi
-
-# A process and all it started, parents first.
-tree() {
-  local child
-  echo "$1"
-  for child in $(pgrep -P "$1"); do tree "$child"; done
-}
-# Which of the processes listed in $1 still run, one per line.
-running() { ps -o pid=,stat=,comm= -p "$(tr '\n' ',' <<<"$1" | sed 's/,$//')" | awk '$2 !~ /^Z/ { print $1, $3 }'; }
-
-all=$(tree "$root")
-# The first java below the script is EDT; one further down is a worker of EDT.
-jvm=$(running "$all" | awk '$2 == "java" { print $1; exit }')
+# EDT is the java whose parent is no java; a java below it is a worker of EDT.
+jvm=$(awk 'NR == FNR { name[$1] = $3; next } $3 == "java" && name[$2] != "java" { print $1; exit }' <(echo "$all") <(echo "$all"))
 echo "[edt] stopping EDT (pid ${jvm:-not found}):"
-running "$all"
-kill "${jvm:-$root}" 2>/dev/null
+echo "$all"
+# shellcheck disable=SC2046 # a list of pids
+signal TERM ${jvm:-$(awk '{ print $1 }' <<<"$all")}
 
-for _ in $(seq 1 "${EDT_STOP_SECONDS:-30}"); do
-  [ -n "$(running "$all")" ] || { echo "[edt] stopped, nothing left running"; exit 0; }
+end=$((SECONDS + ${EDT_STOP_SECONDS:-30}))
+while left=$(marked); [ -n "$left" ]; do
+  if [ "$SECONDS" -ge "$end" ]; then
+    echo "::warning::EDT did not stop by itself; killed: $(awk '{ print $1, $3 }' <<<"$left" | tr '\n' ' ')"
+    # shellcheck disable=SC2046 # a list of pids
+    signal KILL $(awk '{ print $1 }' <<<"$left")
+    exit 0
+  fi
   sleep 1
 done
-left=$(running "$all")
-echo "::warning::EDT did not stop by itself; killed: $(tr '\n' ' ' <<<"$left")"
-# shellcheck disable=SC2046 # a list of pids
-kill -9 $(awk '{ print $1 }' <<<"$left") 2>/dev/null
+echo "[edt] stopped, nothing left running"
 exit 0
