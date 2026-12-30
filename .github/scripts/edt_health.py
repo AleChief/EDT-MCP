@@ -30,7 +30,9 @@ def processes():
     those of the children it has reaped. A process that has exited and waits to be reaped is one too (`zombie`): the
     time it used is in no other process's yet."""
     found = {}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+    # Children usually have higher pids than their parents. Read so, a child reaped meanwhile is counted twice at
+    # worst, and snapshot() reads again; read the other way it could be counted nowhere.
+    for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int, reverse=True):
         try:
             with open("/proc/%s/stat" % pid, encoding="utf-8", errors="replace") as f:
                 name, rest = f.read().split("(", 1)[1].rsplit(")", 1)
@@ -42,6 +44,19 @@ def processes():
                            "cpu": (int(fields[11]) + int(fields[12])) / _TICKS,
                            "reaped": (int(fields[13]) + int(fields[14])) / _TICKS}
     return found
+
+
+def snapshot(root, tries=5):
+    """processes(), read again until a second read shows that nothing in the tree of `root` was reaped while the first
+    was read. A child reaped between the reads of two stat files moves its time from its own file into its parent's:
+    read before the move in one and after it in the other, its time is counted twice or not at all."""
+    table = processes()
+    for _ in range(tries):
+        again = processes()
+        if all(same(pid, table, again) and table[pid]["reaped"] == again[pid]["reaped"] for pid in below(root, table)):
+            return table
+        table = again
+    return table
 
 
 def below(root, all_processes):
@@ -155,10 +170,10 @@ def busy_threads(before, after, seconds):
 
 def measure(root, attempt, note=""):
     """(cores in use, cores by pid, the processes, seconds) of EDT's tree over IDLE_SECONDS; None when it does not run."""
-    before = processes()
+    before = snapshot(root)
     started = time.time()  # after the opening snapshot and before the closing one: a pause in either is in both
     time.sleep(IDLE_SECONDS)
-    after = processes()
+    after = snapshot(root)
     seconds = time.time() - started
     if not running(root, after):
         print("[edt] nothing to measure: EDT is not running")
