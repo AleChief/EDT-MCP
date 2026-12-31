@@ -17,12 +17,12 @@ TRACE_SECONDS = 15
 IDLE_SECONDS = float(os.environ.get("EDT_IDLE_SECONDS", "10"))
 IDLE_ATTEMPTS = 6
 # Processor time a second, in cores. An idle EDT needs a few hundredths.
-BUSY_CORES = 0.5
+BUSY_CORES = float(os.environ.get("EDT_BUSY_CORES", "0.5"))
 SHOWN = 5
 STACK_LINES = 12
 
 _TICKS = os.sysconf("SC_CLK_TCK")
-_THREAD = re.compile(r'^"(?P<name>.*)" .*?\bcpu=(?P<cpu>[\d.]+)ms.*?\btid=(?P<tid>\S+)')
+_THREAD = re.compile(r'^"(?P<name>.*)" (?:#(?P<number>\d+) )?.*?\bcpu=(?P<cpu>[\d.]+)ms.*?\btid=(?P<tid>\S+)')
 
 
 def processes():
@@ -71,8 +71,11 @@ def below(root, all_processes):
     return tree
 
 
-def running(root, all_processes):
-    return root in all_processes and not all_processes[root]["zombie"]
+def running(root, all_processes, start=None):
+    """Whether `root` runs, and when `start` is given, whether it is the process that started then: its pid may be
+    another one's once it has ended and been reaped."""
+    return (root in all_processes and not all_processes[root]["zombie"]
+            and start in (None, all_processes[root]["start"]))
 
 
 def same(pid, before, after):
@@ -119,8 +122,9 @@ def machine():
 def trace(root, path):
     """One line a sample: the time, the load average, the shares of processor time, the busiest processes."""
     now, load, all_processes = time.time(), machine(), processes()
+    start = all_processes.get(root, {}).get("start")
     with open(path, "a", encoding="utf-8") as out:
-        while running(root, all_processes):
+        while running(root, all_processes, start):
             time.sleep(TRACE_SECONDS)
             was, before, earlier = now, load, all_processes
             now, load, all_processes = time.time(), machine(), processes()
@@ -153,8 +157,9 @@ def thread_dump(pid):
     for block in re.split(r"\n(?=\")", dump):
         header = _THREAD.match(block)
         if header:
-            # Names repeat, and Eclipse renames a worker with every job it runs.
-            threads[header["tid"]] = {"name": header["name"], "cpu": float(header["cpu"]) / 1000, "stack": block.splitlines()[1:]}
+            # Names repeat, and Eclipse renames a worker with every job it runs. The address of an ended thread may be
+            # given to a new one, the number of a Java thread never is; threads of the JVM itself have none.
+            threads[header["tid"] + " #" + (header["number"] or "")] = {"name": header["name"], "cpu": float(header["cpu"]) / 1000, "stack": block.splitlines()[1:]}
     return threads
 
 
@@ -172,15 +177,18 @@ def busy_threads(before, after, seconds):
     return lines
 
 
-def measure(root, attempt, note=""):
-    """(cores in use, cores by pid, the processes, seconds) of EDT's tree over IDLE_SECONDS; None when it does not run."""
+def measure(root, attempt, start=None, note=""):
+    """(cores in use, cores by pid, the processes, seconds, when EDT started) of EDT's tree over IDLE_SECONDS; None when
+    it does not run. EDT is the process that started at `start`, or when that is not given, the one `root` is now."""
     before = snapshot(root)
+    if start is None and root in before:
+        start = before[root]["start"]
     # The time between the snapshots and not in them: a pause in one may make EDT look busier than it is, never idler.
     started = time.monotonic()
     time.sleep(IDLE_SECONDS)
     seconds = time.monotonic() - started
     after = snapshot(root)
-    if not running(root, after):
+    if not (running(root, before, start) and running(root, after, start)):
         print("[edt] nothing to measure: EDT is not running")
         return None
     used = cores(before, {pid: after[pid] for pid in below(root, after)}, seconds)
@@ -192,22 +200,24 @@ def measure(root, attempt, note=""):
         shown.append("processes that ended meanwhile %.2f cores" % ended)
     print("[edt] %.2f cores in use with no call running (measurement %d%s): %s"
           % (total, attempt, note, "; ".join(shown) or "nothing"), flush=True)
-    return total, used, after, seconds
+    return total, used, after, seconds, start
 
 
 def idle(root):
     """0 as soon as EDT rests, 1 when it never does; then the threads that keep it busy are printed."""
+    start = None
     for attempt in range(1, IDLE_ATTEMPTS + 1):
-        measured = measure(root, attempt)
+        measured = measure(root, attempt, start)
         if measured is None or measured[0] <= BUSY_CORES:
             return 0
+        start = measured[4]
     # The last measurement may have caught the end of the work. One more, with the thread dumps around it, decides.
-    _, used, after, _ = measured
+    _, used, after, _, _ = measured
     jvms = [pid for pid in sorted(used, key=used.get, reverse=True) if used[pid] > BUSY_CORES / 2 and is_jvm(pid)]
     dumps = {}
     for pid in jvms:  # each JVM is timed from its own dump: a slow dump of one says nothing of another
         dumps[pid] = (thread_dump(pid), time.monotonic())
-    measured = measure(root, IDLE_ATTEMPTS + 1, ", to confirm")
+    measured = measure(root, IDLE_ATTEMPTS + 1, start, ", to confirm")
     if measured is None or measured[0] <= BUSY_CORES:
         return 0
     for pid in jvms:

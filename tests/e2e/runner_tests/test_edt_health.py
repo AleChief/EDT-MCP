@@ -16,7 +16,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "edt_health.py"
 SPIN = "while True: pass"
-FOUR = "import os\nos.fork(); os.fork()\n"  # four of what follows, to get half a core of a machine that others use too
 
 
 def proc(parent, cpu, reaped=0.0, start=1, zombie=False, name="python3"):
@@ -100,12 +99,18 @@ class EdtHealthTest(unittest.TestCase):
                 break
         shell.wait()
 
+    def any_use_is_work(self):
+        """For a test of a real process that computes: it uses more than nothing whatever share of the processor the
+        runner gives it, but how much is not the test's to control. How much counts is tested on given snapshots."""
+        self.health.BUSY_CORES = 0
+
     def idle(self, pid):
         with redirect_stdout(io.StringIO()) as out:
             code = self.health.idle(pid)
         return code, out.getvalue()
 
     def test_a_process_that_never_rests_fails_and_is_named(self):
+        self.any_use_is_work()
         code, out = self.idle(self.start(SPIN))
         self.assertEqual(1, code)
         self.assertIn("measurement 2", out)
@@ -161,6 +166,26 @@ class EdtHealthTest(unittest.TestCase):
             code, out = self.idle(100)
         self.assertEqual(0, code, out)
         self.assertRegex(out, r"nothing to measure: EDT is not running\n$")
+
+    def test_a_process_that_got_the_pid_of_edt_is_not_edt(self):
+        other = lambda n: {**busy(n, 101), 100: proc(1, 0, start=2)}  # noqa: E731
+        for name, tables in (("between two measurements", [busy(0, 101), busy(1, 101), other(1), other(2)]),
+                             ("within one", [busy(0, 101), other(1)]),
+                             ("before the one that confirms", [busy(n, 101) for n in range(4)] + [other(4), other(5)])):
+            with self.subTest(name), self.snapshots(tables), mock.patch.object(self.health, "thread_dump", return_value={}):
+                code, out = self.idle(100)
+                self.assertEqual(0, code, out)
+                self.assertRegex(out, r"nothing to measure: EDT is not running\n$")
+
+    def test_the_trace_ends_when_another_process_gets_the_pid_of_edt(self):
+        tables = [busy(0, 101), busy(1, 101), {**busy(2, 101), 100: proc(1, 0, start=2)}]
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(self.health, "processes", lambda: tables.pop(0)), \
+                mock.patch.object(self.health, "machine", lambda: {"user": 0, "system": 0, "idle": 0, "steal": 0}), \
+                mock.patch.object(self.health.time, "sleep", lambda seconds: None):
+            self.health.trace(100, str(Path(folder, "load.log")))
+            self.assertEqual(2, Path(folder, "load.log").read_text(encoding="utf-8").count("\n"))
+        self.assertEqual([], tables)
 
     def test_the_busiest_processes_are_shown_first_and_those_that_ended_last(self):
         before = {100: proc(1, 0), **{pid: proc(100, 0) for pid in range(101, 107)}, 107: proc(100, 1)}
@@ -323,6 +348,7 @@ class EdtHealthTest(unittest.TestCase):
 
     def test_work_in_short_children_that_end_within_the_window_counts(self):
         # Each worker computes for 80 ms and is reaped at once, so no snapshot ever holds it.
+        self.any_use_is_work()
         worker = "import time\nend = time.time() + 0.08\nwhile time.time() < end: pass"
         code, out = self.idle(self.start("import subprocess, sys\nwhile True: subprocess.run([sys.executable, '-c', %r])" % worker))
         self.assertEqual(1, code, out)
@@ -333,15 +359,16 @@ class EdtHealthTest(unittest.TestCase):
                 mock.patch.object(self.health, "open", lambda *_, **__: io.StringIO("7 (a) S 1 " + "0 " * 9 + "100 20 3 4000 " + "0 " * 30), create=True):
             read = self.health.processes()[7]
         self.assertEqual((120 / self.health._TICKS, 4003 / self.health._TICKS), (read["cpu"], read["reaped"]))
-        copying = FOUR + "zero, null = os.open('/dev/zero', os.O_RDONLY), os.open('/dev/null', os.O_WRONLY)\nwhile True: os.write(null, os.read(zero, 1 << 22))"
+        self.any_use_is_work()
+        copying = "import os\nzero, null = os.open('/dev/zero', os.O_RDONLY), os.open('/dev/null', os.O_WRONLY)\nwhile True: os.write(null, os.read(zero, 1 << 22))"
         code, out = self.idle(self.start(copying))
         self.assertEqual(1, code, out)
 
     def test_the_command_ends_as_the_check_does(self):
-        for code, expected in ((FOUR + SPIN, 1), (REST, 0)):
+        for code, expected, busy_cores in ((SPIN, 1, "0"), (REST, 0, "0.5")):
             with self.subTest(code):
                 run = subprocess.run([sys.executable, str(SCRIPT), "idle", str(self.start(code))], capture_output=True, text=True,
-                                     env={**os.environ, "EDT_IDLE_SECONDS": "0.3"}, timeout=60)
+                                     env={**os.environ, "EDT_IDLE_SECONDS": "0.3", "EDT_BUSY_CORES": busy_cores}, timeout=60)
                 self.assertEqual((expected, ""), (run.returncode, run.stderr), run.stdout)
                 self.assertEqual(expected, run.stdout.count("::error title=EDT does not come to rest::"))
 
@@ -361,6 +388,7 @@ class EdtHealthTest(unittest.TestCase):
 
     def test_the_busiest_threads_of_a_jvm_are_shown_whatever_its_process_is_called(self):
         # The native Eclipse launcher hosts the JVM in a process called eclipse; here a Python process stands for it.
+        self.any_use_is_work()
         pid = self.start(SPIN)
         jvm = next(child for child in self.health.below(pid, self.health.processes()) if child != pid)
         dumps = [mock.Mock(stdout=DUMP % ("100.00ms", "1000.00ms", "5.00ms")), mock.Mock(stdout=DUMP % ("101.00ms", "3000.00ms", "5.00ms"))]
@@ -449,6 +477,13 @@ class EdtHealthTest(unittest.TestCase):
             before, after = self.health.thread_dump(7), self.health.thread_dump(7)
         self.assertEqual(["  1.00 cores: Worker-1: Indexing", "    java.lang.Thread.State: RUNNABLE"], self.health.busy_threads(before, after, 2))
 
+    def test_a_thread_that_got_the_address_of_one_that_ended_is_another(self):
+        dump = '"Worker-%s" #%s [11] prio=5 os_prio=0 cpu=%sms elapsed=90.00s tid=0x02 nid=11 runnable  [0x02]\n   java.lang.Thread.State: RUNNABLE\n'
+        with mock.patch.object(self.health.subprocess, "run", side_effect=[mock.Mock(stdout=dump % one) for one in (("1", 2, 820), ("2", 3, 210))]):
+            before, after = self.health.thread_dump(7), self.health.thread_dump(7)
+        self.assertEqual(["  0.21 cores: Worker-2", "    java.lang.Thread.State: RUNNABLE", "  1 threads ended meanwhile; what they used is not counted"],
+                         self.health.busy_threads(before, after, 1))
+
     def test_a_jvm_that_gives_no_dump_has_no_threads_to_show(self):
         for error in (FileNotFoundError("jcmd"), subprocess.TimeoutExpired("jcmd", 60)):
             with self.subTest(error), mock.patch.object(self.health.subprocess, "run", side_effect=error), redirect_stdout(io.StringIO()) as out:
@@ -493,6 +528,9 @@ class WorkflowTest(unittest.TestCase):
     def test_the_load_is_traced_from_the_start_of_edt_and_uploaded(self):
         started = re.search(r' > "\$LOG" 2>&1 &\n +edt_pid=\$!\n +echo "edt_pid=\$(?:edt_pid|!)" >> "\$GITHUB_ENV"\n', self.text)
         self.assertLess(started.end(), self.text.index(self.trace()), "$! is EDT's as long as nothing else is started")
+        launch = re.search(r' > "\$LOG" 2>&1 &\n(?:          .*\n)*?          %s\n(?:          .*\n)*?          wait_for_edt "\$edt_pid" '
+                           % re.escape(self.trace()), self.text)
+        self.assertIsNotNone(launch, "the trace starts in the launch step, before the wait for EDT's server")
         self.assertIn("            ${{ runner.temp }}/edt-load.log\n", self.step("Upload EDT log"))
 
     @unittest.skipUnless(sys.platform == "linux", "the checks read /proc")
