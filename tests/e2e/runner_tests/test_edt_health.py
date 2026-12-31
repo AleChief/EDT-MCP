@@ -512,8 +512,16 @@ class WorkflowTest(unittest.TestCase):
         return self.text.index(text)
 
     def step(self, name):
-        start = self.at("      - name: %s\n" % name)
-        return re.match(r"      - .*\n(?:        .*\n|\s*\n)*", self.text[start:])[0].rstrip() + "\n"
+        """The step up to the next one: comments and blank lines inside a step are its own."""
+        lines = self.text[self.at("      - name: %s\n" % name):].splitlines(keepends=True)
+        taken = [lines[0]]
+        for line in lines[1:]:
+            if re.match(r" {0,6}\S", line) and not line.lstrip().startswith("#"):
+                break
+            taken.append(line)
+        while not taken[-1].strip() or taken[-1].lstrip().startswith("#"):
+            taken.pop()
+        return "".join(taken)
 
     def trace(self):
         return next(line.strip() for line in self.text.splitlines() if "edt_health.py trace" in line)
