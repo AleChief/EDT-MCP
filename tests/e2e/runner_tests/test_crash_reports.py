@@ -216,6 +216,9 @@ class CrashReportTest(unittest.TestCase):
         order = [workflow.index("- name: %s\n" % name)
                  for name in ("Run E2E tests", "Collect JVM crash reports", "Upload JVM crash reports")]
         self.assertEqual(sorted(order), order)
+        job = workflow[workflow.index("\n  build:\n"):workflow.index("\n  report:\n")]
+        for name in ("Run E2E tests", "Collect JVM crash reports", "Upload JVM crash reports"):
+            self.assertIn("      - name: %s\n" % name, job, "in the job that runs EDT")
 
     def step(self, name):
         workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -269,7 +272,7 @@ class CrashReportTest(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             if "uses: ./.github/workflows/e2e-tests.yml" in text and "\n    paths:" in text:
                 with self.subTest(path.name):
-                    self.assertIn('      - "%s"' % SCRIPT, text)
+                    self.assertRegex(text.replace("\r\n", "\n"), r'(?m)^      - "%s"$' % re.escape(SCRIPT))
 
     def test_the_kernel_logs_fatal_signals_before_any_jvm_starts(self):
         workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8")
