@@ -22,7 +22,7 @@ SHOWN = 5
 STACK_LINES = 12
 
 _TICKS = os.sysconf("SC_CLK_TCK")
-_THREAD = re.compile(r'^"(?P<name>.*)" .*?\bcpu=(?P<cpu>[\d.]+)ms.*?\btid=(?P<tid>\S+)')
+_THREAD = re.compile(r'^"(?P<name>.*)" .*?\bcpu=(?P<cpu>[\d.]+)ms')
 
 
 def processes():
@@ -49,15 +49,11 @@ def processes():
 def snapshot(root, tries=5):
     """processes(), read again until a second read shows that nothing in the tree of `root` was reaped while the first
     was read. A child reaped between the reads of two stat files moves its time from its own file into its parent's:
-    read before the move in one and after it in the other, its time is counted twice or not at all. And a process that
-    was read before its parent ended, and got another one, is in the tree of neither."""
+    read before the move in one and after it in the other, its time is counted twice or not at all."""
     table = processes()
     for _ in range(tries):
         again = processes()
-        tree = below(root, table)
-        settled = all(same(pid, table, again) and table[pid]["reaped"] == again[pid]["reaped"] for pid in tree)
-        orphans = any(process["parent"] and process["parent"] not in table for pid, process in table.items() if pid != root)
-        if settled and not orphans:
+        if all(same(pid, table, again) and table[pid]["reaped"] == again[pid]["reaped"] for pid in below(root, table)):
             return table
         table = again
     return table
@@ -93,8 +89,7 @@ def tree_cores(root, before, after, seconds):
     Every processor second of the tree is at any moment in exactly one process of it: in its own time while it runs
     or waits to be reaped, then in the reaped time of the process that reaped it. So the tree's use is the difference
     of two sums over the tree, and no process has to be matched to another. A process that runs outside the tree by
-    `after` has left it, and is in neither sum; what it used before it left is not counted. Nor is a child whose parent
-    ignores SIGCHLD: the kernel adds its time to nobody's."""
+    `after` has left it, and is in neither sum; what it used before it left is not counted."""
     now = below(root, after)
     left = {pid for pid in after if pid not in set(now) and same(pid, before, after)}
     then = [pid for pid in below(root, before) if pid not in left]
@@ -145,7 +140,7 @@ def thread_dump(pid):
     """The threads of a JVM by the header line of each: the processor seconds it has used and its stack."""
     jcmd = os.path.join(os.environ["JAVA_HOME"], "bin", "jcmd") if os.environ.get("JAVA_HOME") else "jcmd"
     try:
-        dump = subprocess.run([jcmd, str(pid), "Thread.print"], capture_output=True, text=True, errors="replace", timeout=60).stdout
+        dump = subprocess.run([jcmd, str(pid), "Thread.print"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         print("[edt] no thread dump of %d: %s" % (pid, e))
         return {}
@@ -153,8 +148,9 @@ def thread_dump(pid):
     for block in re.split(r"\n(?=\")", dump):
         header = _THREAD.match(block)
         if header:
-            # Names repeat, and Eclipse renames a worker with every job it runs.
-            threads[header["tid"]] = {"name": header["name"], "cpu": float(header["cpu"]) / 1000, "stack": block.splitlines()[1:]}
+            # Names repeat; the rest of the header up to the counters does not.
+            key = block.split(" cpu=", 1)[0]
+            threads[key] = {"name": header["name"], "cpu": float(header["cpu"]) / 1000, "stack": block.splitlines()[1:]}
     return threads
 
 
@@ -175,17 +171,15 @@ def busy_threads(before, after, seconds):
 def measure(root, attempt, note=""):
     """(cores in use, cores by pid, the processes, seconds) of EDT's tree over IDLE_SECONDS; None when it does not run."""
     before = snapshot(root)
-    # The time between the snapshots and not in them: a pause in one may make EDT look busier than it is, never idler.
-    started = time.monotonic()
+    started = time.time()  # after the opening snapshot and before the closing one: a pause in either is in both
     time.sleep(IDLE_SECONDS)
-    seconds = time.monotonic() - started
     after = snapshot(root)
+    seconds = time.time() - started
     if not running(root, after):
         print("[edt] nothing to measure: EDT is not running")
         return None
     used = cores(before, {pid: after[pid] for pid in below(root, after)}, seconds)
-    # A process that left the tree and ended there takes its whole past out of the sums; what the others used stays.
-    total = max(tree_cores(root, before, after, seconds), sum(used.values()))
+    total = tree_cores(root, before, after, seconds)
     shown = busiest(used, after)
     ended = total - sum(used.values())
     if ended >= 0.01:
@@ -206,7 +200,7 @@ def idle(root):
     jvms = [pid for pid in sorted(used, key=used.get, reverse=True) if used[pid] > BUSY_CORES / 2 and is_jvm(pid)]
     dumps = {}
     for pid in jvms:  # each JVM is timed from its own dump: a slow dump of one says nothing of another
-        dumps[pid] = (thread_dump(pid), time.monotonic())
+        dumps[pid] = (thread_dump(pid), time.time())
     measured = measure(root, IDLE_ATTEMPTS + 1, ", to confirm")
     if measured is None or measured[0] <= BUSY_CORES:
         return 0
@@ -214,7 +208,7 @@ def idle(root):
         first, taken = dumps[pid]
         second = thread_dump(pid)
         print("[edt] the busiest threads of %s[%d]:" % (after[pid]["name"], pid))
-        print("\n".join(busy_threads(first, second, time.monotonic() - taken)), flush=True)
+        print("\n".join(busy_threads(first, second, time.time() - taken)), flush=True)
     print("::error title=EDT does not come to rest::%.2f cores in use %d seconds after the last call. "
           "The log of this step names the busiest processes and threads." % (measured[0], (IDLE_ATTEMPTS + 1) * IDLE_SECONDS))
     return 1
