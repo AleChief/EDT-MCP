@@ -437,7 +437,7 @@ public class SearchInCodeTool implements IMcpTool
                 search.scan(srcFolder, modules -> {
                     ModuleTextIndex index = lookup.apply(modules);
                     unavailable[0] = index.unavailable();
-                    return index::canHold;
+                    return module -> true;
                 });
             }
         }

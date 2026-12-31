@@ -416,7 +416,6 @@ public final class ResourceTextSearch implements IResourceVisitor
         {
             canMatch = picker.apply(candidates.stream().filter(candidate -> !candidate.template())
                 .map(Candidate::file).toList());
-            interrupted = Thread.currentThread().isInterrupted();
         }
         finish();
     }
