@@ -28,7 +28,6 @@ COLLECT = """        id: crashes
           sudo dmesg > "$RUNNER_TEMP/kernel.log" ||
             echo "::warning title=Process crash::the kernel log cannot be read: a process that ended without a report is not named"
           bash %s "$RUNNER_TEMP/jvm-crash-reports" "$RUNNER_TEMP/kernel.log" "$GITHUB_WORKSPACE" /tmp
-
 """ % SCRIPT
 UPLOAD = """        if: ${{ always() && steps.crashes.outputs.count != '' && steps.crashes.outputs.count != '0' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -36,7 +35,6 @@ UPLOAD = """        if: ${{ always() && steps.crashes.outputs.count != '' && ste
           name: e2e-jvm-crash-reports-${{ inputs.edt }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/jvm-crash-reports
           if-no-files-found: warn  # a report that cannot be read is named, but not copied
-
 """
 
 
@@ -112,7 +110,8 @@ class CrashReportTest(unittest.TestCase):
 
     def test_a_jvm_that_aborts_after_its_report_is_one_crash(self):
         for case, log, expected in (("the same thread", killed(6, 4243), 1), ("another process", killed(6, 5000), 2),
-                                    ("another signal", killed(11, 4243), 2), ("both", killed(6, 5000) + killed(6, 4243), 2)):
+                                    ("another signal", killed(11, 4243), 2), ("both", killed(6, 5000) + killed(6, 4243), 2),
+                                    ("a thread whose number is the start of the report's", killed(6, 424) + killed(6, 4243), 2)):
             with self.subTest(case):
                 out, output, _ = self.collect([("work", "hs_err_pid4242.log", REPORT)], log)
                 self.assertEqual("count=%d\n" % expected, output, out)
@@ -129,8 +128,10 @@ class CrashReportTest(unittest.TestCase):
                 self.assertIn("::warning title=JVM crash::hs_err_pid9.log: %s; unknown frame\n" % text, out)
 
     def test_a_report_with_a_byte_that_is_no_text_is_read(self):
-        out, _, _ = self.collect([("work", "hs_err_pid4242.log", b"\0\377\n" + REPORT.encode())])
-        self.assertIn("hs_err_pid4242.log: SIGSEGV (0xb) at pc=0x00007f00, pid=4242, tid=4243; C  [libstdc++.so.6+0xa5f1c]", out)
+        out, output, _ = self.collect([("work", "hs_err_pid4242.log", b"\0\377\n" + REPORT.encode())], killed(6, 4243))
+        self.assertIn("::warning title=JVM crash::hs_err_pid4242.log: SIGSEGV (0xb) at pc=0x00007f00, pid=4242, tid=4243; "
+                      "C  [libstdc++.so.6+0xa5f1c]  __gxx_personality_v0+0x2c; com._1c.g5.v8.dt.internal.pm.process.Worker\n", out)
+        self.assertEqual("count=1\n", output, "its abort is the same crash: " + out)
 
     def test_two_reports_of_one_name_are_both_kept(self):
         other = "#  SIGBUS (0x7) at pc=0x1, pid=7, tid=8\n"
@@ -219,7 +220,10 @@ class CrashReportTest(unittest.TestCase):
     def step(self, name):
         workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
         self.assertEqual(1, workflow.count("- name: %s\n" % name))
-        return re.split(r"\n      - |\n  \w", workflow.split("- name: %s\n" % name, 1)[1], maxsplit=1)[0] + "\n"
+        lines = (re.split(r"\n      - |\n  \w", workflow.split("- name: %s\n" % name, 1)[1], maxsplit=1)[0] + "\n").splitlines(keepends=True)
+        while lines and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+            lines.pop()  # what stands before the next step
+        return "".join(lines)
 
     def run_step(self, name, sudo, folder):
         """The script of a step, run as written with a stand-in for sudo. folder stands for the runner's folders."""
