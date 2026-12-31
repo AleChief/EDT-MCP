@@ -21,6 +21,25 @@ Command Line: -Xmx1g com._1c.g5.v8.dt.internal.pm.process.Worker 5005
 """
 
 
+COLLECT = """        id: crashes
+        if: always()
+        shell: bash
+        run: |
+          sudo dmesg > "$RUNNER_TEMP/kernel.log" ||
+            echo "::warning title=Process crash::the kernel log cannot be read: a process that ended without a report is not named"
+          bash %s "$RUNNER_TEMP/jvm-crash-reports" "$RUNNER_TEMP/kernel.log" "$GITHUB_WORKSPACE" /tmp
+
+""" % SCRIPT
+UPLOAD = """        if: ${{ always() && steps.crashes.outputs.count != '' && steps.crashes.outputs.count != '0' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-jvm-crash-reports-${{ inputs.edt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/jvm-crash-reports
+          if-no-files-found: warn  # a report that cannot be read is named, but not copied
+
+"""
+
+
 def killed(signal, thread=30301, name="java"):
     """What the kernel logs of a process that a signal ended."""
     return ("[ 4448.370151] %s: %s: potentially unexpected fatal signal %d.\n"
@@ -98,6 +117,10 @@ class CrashReportTest(unittest.TestCase):
                 out, output, _ = self.collect([("work", "hs_err_pid4242.log", REPORT)], log)
                 self.assertEqual("count=%d\n" % expected, output, out)
                 self.assertEqual(expected, out.count("::warning"))
+        other = REPORT.replace("pid=4242, tid=4243", "pid=22, tid=23")
+        out, output, _ = self.collect([("work", "hs_err_pid4242.log", REPORT), ("tmp", "hs_err_pid22.log", other)],
+                                      killed(6, 23) + killed(6, 4243))
+        self.assertEqual("count=2\n", output, "two JVMs that abort after their reports are two crashes: " + out)
 
     def test_a_report_without_a_signal_says_what_it_is(self):
         for text in ("Internal Error (sharedRuntime.cpp:1), pid=9, tid=10", "Out of Memory Error (os_linux.cpp:2927), pid=9, tid=10"):
@@ -161,6 +184,21 @@ class CrashReportTest(unittest.TestCase):
                 self.assertIn("::error title=Process crash::the kernel log could not be saved for the upload", done.stdout)
                 self.assertIn("::warning title=Process crash::", done.stdout)
 
+    def test_one_thing_that_cannot_be_saved_fails_the_step_alone(self):
+        for name, blocked, reports, kernel_log, error in (
+                ("a report", "hs_err_pid1.log", ["hs_err_pid1.log"], "", "JVM crash::hs_err_pid1.log could not be saved"),
+                ("the kernel log", "kernel.log/kernel.log", [], killed(11), "Process crash::the kernel log could not be saved")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                Path(temp, "dest", blocked).mkdir(parents=True)  # a folder where the copy should go
+                for report in reports:
+                    Path(temp, report).write_text(REPORT, encoding="utf-8")
+                Path(temp, "kernel.log").write_text(kernel_log, encoding="utf-8")
+                done = subprocess.run(["bash", str(ROOT / SCRIPT), temp + "/dest", temp + "/kernel.log", temp],
+                                      text=True, capture_output=True, env={**os.environ, "GITHUB_OUTPUT": temp + "/output"})
+                self.assertNotEqual(0, done.returncode, done.stdout)
+                self.assertEqual(1, done.stdout.count("::error"), done.stdout)
+                self.assertIn("::error title=" + error, done.stdout)
+
     def test_a_thread_dump_or_a_stop_is_not_a_crash(self):
         for signal in (3, 9, 15):
             with self.subTest(signal=signal):
@@ -169,11 +207,14 @@ class CrashReportTest(unittest.TestCase):
                 self.assertEqual("count=0\n", output)
 
     def test_the_e2e_workflow_collects_the_reports_even_after_a_failed_step(self):
-        workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8")
-        step = workflow.split("- name: Collect JVM crash reports", 1)[1].split("- name:", 1)[0]
-        self.assertIn("if: always()", step)
-        self.assertIn(SCRIPT, step)
-        self.assertIn('"$RUNNER_TEMP/kernel.log" "$GITHUB_WORKSPACE" /tmp', step)
+        """Both steps as written, after the tests: with no other condition, nothing that hides a failure of the
+        script, and an artifact name of its own for each EDT version and shard."""
+        workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertEqual(COLLECT, self.step("Collect JVM crash reports"))
+        self.assertEqual(UPLOAD, self.step("Upload JVM crash reports"))
+        order = [workflow.index("- name: %s\n" % name)
+                 for name in ("Run E2E tests", "Collect JVM crash reports", "Upload JVM crash reports")]
+        self.assertEqual(sorted(order), order)
 
     def step(self, name):
         workflow = (ROOT / ".github/workflows/e2e-tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
