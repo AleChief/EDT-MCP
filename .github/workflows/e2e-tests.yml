@@ -591,7 +591,7 @@ jobs:
           edt_pid=$!
           echo "edt_pid=$edt_pid" >> "$GITHUB_ENV"
           # The load of the runner over the whole job, for the "Upload EDT log" step (#1675).
-          python3 .github/scripts/edt_health.py trace "$edt_pid" "$RUNNER_TEMP/edt-load.log" &
+          python3 .github/scripts/edt_health.py trace "$edt_pid" "$RUNNER_TEMP/edt-load.log" > /dev/null 2>&1 &
           echo "[edt] waiting for MCP server on :$MCP_PORT ..."
           for i in $(seq 1 120); do
             if curl -sf "http://127.0.0.1:$MCP_PORT/health" >/dev/null 2>&1; then
