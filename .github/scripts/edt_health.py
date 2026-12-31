@@ -149,17 +149,20 @@ def thread_dump(pid):
     """The threads of a JVM by the header line of each: the processor seconds it has used and its stack."""
     jcmd = os.path.join(os.environ["JAVA_HOME"], "bin", "jcmd") if os.environ.get("JAVA_HOME") else "jcmd"
     try:
-        dump = subprocess.run([jcmd, str(pid), "Thread.print"], capture_output=True, text=True, errors="replace", timeout=60).stdout
+        done = subprocess.run([jcmd, str(pid), "Thread.print"], capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         print("[edt] no thread dump of %d: %s" % (pid, e))
         return {}
     threads = {}
-    for block in re.split(r"\n(?=\")", dump):
+    for block in re.split(r"\n(?=\")", done.stdout):
         header = _THREAD.match(block)
         if header:
             # Names repeat, and Eclipse renames a worker with every job it runs. The address of an ended thread may be
             # given to a new one, the number of a Java thread never is; threads of the JVM itself have none.
             threads[header["tid"] + " #" + (header["number"] or "")] = {"name": header["name"], "cpu": float(header["cpu"]) / 1000, "stack": block.splitlines()[1:]}
+    if not threads:
+        said = (done.stderr or done.stdout or "").strip().splitlines()
+        print("[edt] no thread dump of %d: jcmd exited with %s%s" % (pid, done.returncode, ": " + said[0] if said else ""))
     return threads
 
 
@@ -216,7 +219,8 @@ def idle(root):
     jvms = [pid for pid in sorted(used, key=used.get, reverse=True) if used[pid] > BUSY_CORES / 2 and is_jvm(pid)]
     dumps = {}
     for pid in jvms:  # each JVM is timed from its own dump: a slow dump of one says nothing of another
-        dumps[pid] = (thread_dump(pid), time.monotonic())
+        taken = time.monotonic()  # a dump reads the clock of each thread while it runs, so its start bounds the window
+        dumps[pid] = (thread_dump(pid), taken)
     measured = measure(root, IDLE_ATTEMPTS + 1, start, ", to confirm")
     if measured is None or measured[0] <= BUSY_CORES:
         return 0

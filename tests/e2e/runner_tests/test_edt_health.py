@@ -210,16 +210,16 @@ class EdtHealthTest(unittest.TestCase):
 
         def run(command, clock):
             calls.append(command[1])
-            if calls == ["101", "102"]:
-                clock[0] += 30  # the first dump of the second JVM takes 30 seconds
+            if calls == ["101"]:
+                clock[0] += 30  # the first dump of the first JVM takes 30 seconds
             first = calls.count(command[1]) == 1
-            return mock.Mock(stdout=DUMP % ("1.00ms", "1000.00ms" if first else "3000.00ms", "1.00ms"))
+            return mock.Mock(stdout=DUMP % ("1.00ms", "1000.00ms" if first else {"101": "3000.00ms", "102": "1400.00ms"}[command[1]], "1.00ms"))
         with self.snapshots([busy(i, 101, 102) for i in range(6)], run):
             code, out = self.idle(100)
         self.assertEqual(1, code, out)
-        # 2 seconds of the worker: the first JVM over the slow dump and the window, the second over the window alone.
+        # From the start of each JVM's own dump: the first over its slow dump and the window, the second over the window alone.
         self.assertIn("the busiest threads of java[101]:\n  0.07 cores: Worker", out)
-        self.assertIn("the busiest threads of java[102]:\n  4.00 cores: Worker", out)
+        self.assertIn("the busiest threads of java[102]:\n  0.80 cores: Worker", out)
 
     def test_a_child_reaped_by_a_child_that_was_reaped_counts_only_within_the_window(self):
         # A -> B -> C; C uses one second more, B reaps C, then A reaps B: A's reaped time holds both whole lives.
@@ -489,6 +489,11 @@ class EdtHealthTest(unittest.TestCase):
             with self.subTest(error), mock.patch.object(self.health.subprocess, "run", side_effect=error), redirect_stdout(io.StringIO()) as out:
                 self.assertEqual({}, self.health.thread_dump(7))
                 self.assertRegex(out.getvalue(), r"^\[edt\] no thread dump of 7: .*jcmd")
+        for done, said in ((mock.Mock(returncode=1, stdout="", stderr="7: Unable to open socket file\nmore\n"), "1: 7: Unable to open socket file"),
+                           (mock.Mock(returncode=0, stdout="Full thread dump\n", stderr=""), "0: Full thread dump")):
+            with self.subTest(said), mock.patch.object(self.health.subprocess, "run", return_value=done), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual({}, self.health.thread_dump(7))
+                self.assertEqual("[edt] no thread dump of 7: jcmd exited with %s\n" % said, out.getvalue())
         self.assertEqual(["  1 threads ended meanwhile; what they used is not counted"], self.health.busy_threads({"0x01": {"cpu": 1}}, {}, 2))
 
     def test_a_dump_that_is_no_utf_8_is_read(self):
