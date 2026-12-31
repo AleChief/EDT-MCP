@@ -276,8 +276,8 @@ class CrashReportTest(unittest.TestCase):
         job = workflow.split("\n  build:\n", 1)[1].split("\n  report:\n", 1)[0].split("\n    steps:\n")[2]
         at = job.index("kernel.print-fatal-signals=1")
         self.assertLess(at, job.index('- name: "EDT setup 1/8'), "before EDT is set up, booted, or attached to over stdio")
-        step = job[:at].rsplit("- name:", 1)[1] + job[at:].split("- name:", 1)[0]
-        self.assertNotIn("if:", step, "on every shard")
+        self.assertIn("kernel.print-fatal-signals=1", self.step("Log fatal signals"))
+        self.assertNotRegex(self.step("Log fatal signals"), "(?m)^        (if|continue-on-error):", "on every shard, failing the job")
 
 
 if __name__ == "__main__":
