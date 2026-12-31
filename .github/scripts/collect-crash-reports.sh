@@ -8,13 +8,18 @@
 set -euo pipefail
 dest=$1; kernel_log=$2; shift 2
 count=0
+failed=0      # a report or the kernel log that could be read but not saved: the step fails at the end
 reported=' '  # the thread each report is about
 for dir in "$@"; do
   for report in "$dir"/hs_err_pid*.log; do
     [ -f "$report" ] || continue
-    mkdir -p "$dest"
-    cp --backup=numbered "$report" "$dest/" ||  # it is named even when it cannot be read
-      echo "::warning title=JVM crash::$(basename "$report") cannot be copied: only what this log says of it is kept"
+    mkdir -p "$dest" || true  # if it cannot be made, cp says why
+    if [ ! -r "$report" ]; then  # it is named even when it cannot be read
+      echo "::warning title=JVM crash::$(basename "$report") cannot be read: only what this log says of it is kept"
+    elif ! cp --backup=numbered "$report" "$dest/"; then
+      echo "::error title=JVM crash::$(basename "$report") could not be saved for the upload"
+      failed=1
+    fi
     count=$((count + 1))
     reported+="$(grep -a -m1 -oE '\btid=[0-9]+' "$report" | cut -d= -f2 || true) "
     signal=$(grep -a -m1 -E '^#  +(SIG|EXCEPTION_|Internal Error|Out of Memory)' "$report" | sed 's/^# *//' || true)
@@ -36,9 +41,13 @@ killed=$(awk -v reported="$reported" '
   }
   END { if (line) print line }' "$kernel_log" || true)
 if [ -n "$killed" ]; then
-  mkdir -p "$dest"
-  cp "$kernel_log" "$dest/kernel.log"
+  mkdir -p "$dest" || true
+  if ! cp "$kernel_log" "$dest/kernel.log"; then
+    echo "::error title=Process crash::the kernel log could not be saved for the upload"
+    failed=1
+  fi
   echo "$killed" | sed 's/^/::warning title=Process crash::/'
   count=$((count + $(echo "$killed" | wc -l)))
 fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "count=$count" >> "$GITHUB_OUTPUT"; fi
+exit "$failed"
