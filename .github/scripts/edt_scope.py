@@ -17,7 +17,6 @@ its pid and before it starts EDT, so a scope that starts late starts nothing. Th
 import ctypes
 import math
 import os
-import select
 import signal
 import sys
 import time
@@ -25,7 +24,6 @@ import time
 PR_SET_CHILD_SUBREAPER = 36
 POLL_SECONDS = 0.1
 STOP_SECONDS = 30.0
-GRACE_SECONDS = 2.0  # what xvfb-run and the like have to clean up after EDT's JVM before they are asked to end themselves
 
 
 def seconds_from(text, default=STOP_SECONDS):
@@ -46,8 +44,7 @@ def processes():
                 with open("/proc/%s/stat" % name, encoding="utf-8", errors="replace") as stat:
                     text = stat.read()
                 fields = text.rsplit(")", 1)[1].split()
-                # A process whose first thread has ended is a Z too, however many others go on.
-                if fields[0] != "Z" or len(os.listdir("/proc/%s/task" % name)) > 1:
+                if fields[0] != "Z":
                     found[int(name)] = (text[text.index("(") + 1:text.rindex(")")], int(fields[1]))
             except (OSError, IndexError, ValueError):
                 continue
@@ -66,13 +63,6 @@ def alive(handle):
         return True
     except OSError:
         return False
-
-
-def ended(handle):
-    """Whether the process a pidfd holds has ended, reaped or not."""
-    poll = select.poll()
-    poll.register(handle, select.POLLIN)
-    return bool(poll.poll(0))
 
 
 def held(table):
@@ -104,8 +94,14 @@ def held(table):
     return taken
 
 
-def java_below(table):
-    """Whether any process of `table` below this one is called java, held or not."""
+def to_term(table, tree, termed):
+    """Whom this poll sends TERM: EDT's JVM, the topmost process called java, as soon as it is held, once. A JVM that
+    is not held yet, because its parent ended between the table and the read, is asked at the next poll. Only when no
+    process below the scope is called java is everything asked, once."""
+    names = {pid: name for pid, (name, _) in tree.items()}
+    jvms = [pid for pid, name in names.items() if name == "java" and names.get(table[pid][1]) != "java"]
+    if jvms or termed:
+        return [pid for pid in jvms if pid not in termed]
     below, frontier = set(), [os.getpid()]
     while frontier:
         parent = frontier.pop()
@@ -113,39 +109,15 @@ def java_below(table):
             if ppid == parent and pid not in below:
                 below.add(pid)
                 frontier.append(pid)
-    return any(table[pid][0] == "java" for pid in below)
-
-
-def to_term(table, tree, termed, who=None):
-    """Whom this poll sends TERM: those of `who` that are not in `termed`.
-
-    "jvm"    EDT's JVM, the topmost process called java. One that is not held yet, because its parent ended between the
-             table and the read, is asked at the next poll
-    "below"  what runs below it too
-    "all"    everything
-    None     nobody has been asked yet: "jvm", or "all" when no process below the scope is called java"""
-    if who is None:
-        who = "jvm" if java_below(table) else "all"
-    under = set()  # the processes below a java: in `tree` a parent comes before its children
-    for pid in tree:
-        parent = table[pid][1]
-        if parent in under or parent in tree and tree[parent][0] == "java":
-            under.add(pid)
-    return [pid for pid, (name, _) in tree.items() if pid not in termed
-            and (who == "all" or who == "below" and pid in under or name == "java" and pid not in under)]
+    return [] if any(table[pid][0] == "java" for pid in below) else list(tree)
 
 
 def signal_all(tree, pids, sig):
-    """The pids of those the signal reached before they ended."""
-    reached = []
     for pid in pids:
         try:
-            if not ended(tree[pid][1]):
-                signal.pidfd_send_signal(tree[pid][1], sig)
-                reached.append(pid)
+            signal.pidfd_send_signal(tree[pid][1], sig)
         except OSError:
             pass
-    return reached
 
 
 def write(folder, name, text):
@@ -168,13 +140,11 @@ def run(folder, command):
         write(folder, "report", "[edt] nothing to stop: EDT was not started\n")
         return 0
     try:
-        # Python ignores these two, and what a program ignores the programs it starts ignore as well.
-        os.posix_spawnp(command[0], command, os.environ, setsigdef=(signal.SIGPIPE, signal.SIGXFSZ))
+        os.posix_spawnp(command[0], command, os.environ)
     except OSError as error:
         write(folder, "report", "[edt] EDT could not be started: %s\n" % error)
         return 127
-    # termed: {pid: pidfd} of those asked that have not been reaped. java_at: when a java was last seen or somebody asked.
-    stopping, polled, java_at, termed, killed = None, False, None, {}, {}
+    stopping, polled, termed, killed = None, False, set(), {}
     while True:
         try:
             while os.waitpid(-1, os.WNOHANG)[0]:
@@ -184,33 +154,22 @@ def run(folder, command):
         if stopping is None and (asked or os.path.exists(os.path.join(folder, "stop"))):
             stopping, seconds = time.monotonic(), asked_seconds(folder, seconds)
         if stopping is not None:
-            table, now = processes(), time.monotonic()
+            table = processes()
             tree = held(table)
-            for pid in [pid for pid, handle in termed.items() if not alive(handle)]:
-                os.close(termed.pop(pid))  # another process may have this pid now
             try:
-                if not polled or now - stopping < seconds:
+                if not polled or time.monotonic() - stopping < seconds:
                     # EDT's JVM first: it shuts EDT down, and xvfb-run then ends its display and cleans up after itself.
-                    # What runs on well after the last java, or when most of the time is over, is asked once as well.
-                    java, late, who = java_below(table), now - stopping >= seconds * 2 / 3, "jvm"
-                    if java_at is None:
-                        who = None
-                    elif late and java:
-                        who = "below"
-                    elif not java and (late or now - java_at >= GRACE_SECONDS):
-                        who = "all"
-                    pids = to_term(table, tree, termed, who)
-                    termed.update((pid, tree[pid][1]) for pid in signal_all(tree, pids, signal.SIGTERM))
-                    java_at = now if java or pids else java_at
+                    pids = to_term(table, tree, termed)
+                    signal_all(tree, pids, signal.SIGTERM)
+                    termed.update(pids)
                     polled = True
                 else:
-                    for pid in signal_all(tree, list(tree), signal.SIGKILL):
-                        killed.setdefault(pid, "%s[%d]" % (tree[pid][0], pid))
+                    for pid, (name, _) in tree.items():
+                        killed.setdefault(pid, "%s[%d]" % (name, pid))
+                    signal_all(tree, list(tree), signal.SIGKILL)
             finally:
-                kept = set(termed.values())
                 for _, handle in tree.values():
-                    if handle not in kept:
-                        os.close(handle)
+                    os.close(handle)
         time.sleep(POLL_SECONDS)
     if stopping is None:
         write(folder, "report", "[edt] nothing to stop: EDT has already exited\n")
@@ -265,7 +224,7 @@ def stopping(folder):
         print("[edt] stopping EDT", flush=True)
         end = time.monotonic() + seconds + 15
         while not os.path.exists(report):
-            if not scope_runs(folder) and not os.path.exists(report):  # it writes the report and ends
+            if not scope_runs(folder):
                 print("::warning::the process that ran EDT is gone without a report; what EDT started may still run")
                 return 0
             if time.monotonic() > end:
