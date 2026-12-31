@@ -137,8 +137,29 @@ class CrashReportTest(unittest.TestCase):
             done = subprocess.run(["bash", str(ROOT / SCRIPT), temp + "/dest", temp + "/kernel.log", temp], text=True, capture_output=True,
                                   env={**os.environ, "GITHUB_OUTPUT": temp + "/output"})
             self.assertEqual((0, "count=1\n", []), (done.returncode, Path(temp, "output").read_text(), os.listdir(temp + "/dest")), done.stderr)
-            self.assertIn("::warning title=JVM crash::hs_err_pid1.log cannot be copied", done.stdout)
+            self.assertIn("::warning title=JVM crash::hs_err_pid1.log cannot be read", done.stdout)
+            self.assertNotIn("::error", done.stdout)
         self.assertIn("          if-no-files-found: warn", self.step("Upload JVM crash reports"), "an empty folder is no failure of the job")
+
+    def test_a_report_that_cannot_be_saved_fails_the_step_and_hides_no_other(self):
+        big = REPORT + "#" * 8192 + "\n"
+        for name, limit, dest_is_a_file in (("a destination that is no folder", "", True), ("a write cut short", "ulimit -f 4; ", False)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                for report in ("hs_err_pid1.log", "hs_err_pid2.log"):
+                    Path(temp, report).write_text(big, encoding="utf-8")
+                Path(temp, "kernel.log").write_text("[ 0.5] boot\n" * 1000 + "[ 1.0] java: java: potentially unexpected fatal signal 11.\n[ 1.0] CPU: 1 PID: 9 Comm: java\n",
+                                                    encoding="utf-8")
+                if dest_is_a_file:
+                    Path(temp, "dest").touch()
+                done = subprocess.run(["bash", "-c", limit + 'exec bash "$@"', "bash", str(ROOT / SCRIPT), temp + "/dest", temp + "/kernel.log", temp],
+                                      text=True, capture_output=True, env={**os.environ, "GITHUB_OUTPUT": temp + "/output"})
+                self.assertNotEqual(0, done.returncode, done.stdout)
+                self.assertEqual("count=3\n", Path(temp, "output").read_text())
+                for report in ("hs_err_pid1.log", "hs_err_pid2.log"):
+                    self.assertIn("::error title=JVM crash::%s could not be saved for the upload" % report, done.stdout)
+                    self.assertIn("::warning title=JVM crash::%s: SIGSEGV" % report, done.stdout)
+                self.assertIn("::error title=Process crash::the kernel log could not be saved for the upload", done.stdout)
+                self.assertIn("::warning title=Process crash::", done.stdout)
 
     def test_a_thread_dump_or_a_stop_is_not_a_crash(self):
         for signal in (3, 9, 15):
