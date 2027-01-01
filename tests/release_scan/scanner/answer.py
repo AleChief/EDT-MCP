@@ -21,7 +21,7 @@ PROSE = frozenset({"error", "message", "hint", "note", "notes", "warning", "warn
 # The apostrophe in "can't" is no quote: neither a letter before it opens one nor a letter after it closes one.
 TOKEN = re.compile(r"`([^`]+)`|\"([^\"]+)\"|«([^»]+)»|(?<!\w)'((?:[^']|(?<=\w)'(?=\w))+)'(?!\w)|([^\W\d]\w*(?:\.\w+)+)|((?<![\w.])[-+]?(?:\d+(?:\.\d+)*|\.\d+)(?:[eE][-+]?\d+)?)")
 JAVA = re.compile(r"\b[A-Z]\w*(?:Exception|Error)\b")
-LABEL = re.compile(r"\*\*([^*\n]+?):?\*\*:?")
+LABEL = re.compile(r"\*\*([^*\n]+?)(?::\*\*|\*\*:?)")  # one colon is the label's: inside the stars or after them
 BULLET = re.compile(r"\s*([-*+]|\d+[.)])\s+(.*)")
 # The places in a section of what has no name of its own: sentences, blocks of code, bullets without a label and rows without
 # columns. A new one is no new field but another value of its section.
@@ -197,7 +197,8 @@ class Reader:
             line = lines[n] if n < len(lines) else ""
             mark = re.match(r"\s*(`{3,}|~{3,})", line)
             if fence:
-                if n < len(lines) and not (mark and line.strip() == fence):
+                closes = mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not line.strip()[len(mark[1]):].strip()
+                if n < len(lines) and not closes:  # a fence closes with as many of its marks or more
                     code.append(digest(self.scrub(line)))
                     continue
                 if not self.prose:

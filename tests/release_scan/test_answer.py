@@ -466,8 +466,19 @@ class Texts(unittest.TestCase):
                 self.assertEqual(codes(result(table.format("A").replace("text\n", "b \\|\n")), result(table.format("A").replace("text\n", "b \\| |\n")), form), [], "a cell that ends with an escaped pipe")
                 self.assertEqual(codes(result(table.format("A")), result(table.format("A").replace("Description |", "Description")), form), [], "titles without their last pipe")
 
+    def test_a_fence_closes_with_as_many_of_its_marks_or_more(self) -> None:
+        text = "# T\n\n```\ncode\n{}\n\n## Objects\n"
+        for form in ("", "unordered", "prose"):
+            with self.subTest(form=form):
+                for close in ("````", "  ```"):
+                    self.assertEqual(codes(result(text.format(close)), result(text.format(close).replace("Objects", "Items")), form), ["part-missing"], close)
+        block = "# T\n\n```\na\n{}\nb\n```\n"
+        for inside in ("~~~", "``", "````x"):
+            with self.subTest(inside=inside):
+                self.assertEqual(codes(result(block.format(inside)), result(block.format(inside).replace("\nb\n", "\nc\n"))), ["value-changed"], "still code")
+
     def test_a_colon_of_a_labelled_value_counts(self) -> None:
-        for old, new in (("**Drive:** C:", "**Drive:** C"), ("**Delimiter:** :", "**Delimiter:**"), ("**Drive:** :C", "**Drive:** C"), ("**Drive** :: C", "**Drive** : C")):
+        for old, new in (("**Drive:** C:", "**Drive:** C"), ("**Delimiter:** :", "**Delimiter:**"), ("**Drive:** :C", "**Drive:** C"), ("**Drive** :: C", "**Drive** : C"), ("**Drive:**:C", "**Drive:**C")):
             with self.subTest(old=old):
                 self.assertEqual(codes(result(f"# T\n\n{old}\n"), result(f"# T\n\n{new}\n")), ["value-changed"])
         for old in ("**Drive**: C", "**Drive** : C", "**Drive:**C"):
