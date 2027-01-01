@@ -61,8 +61,11 @@ class E2eCoverageCompleteTest(unittest.TestCase):
 
     def test_a_failed_dump_is_a_warning_that_names_the_shard(self):
         dump = E2E.read_text(encoding="utf-8").split('--destfile "$RUNNER_TEMP/e2e-jacoco-${{ matrix.shard }}.exec"', 1)[1]
-        self.assertIn('|| echo "::warning title=Coverage::shard ${{ matrix.shard }}: JaCoCo dump failed (agent unreachable / EDT not up)"\n',
-                      "\n".join(dump.splitlines()[:2]) + "\n", "a warning, and the shard itself does not fail")
+        rest = dump.replace("\r\n", "\n").split("\n\n", 1)[0].splitlines()[1:]  # to the end of the step
+        self.assertEqual(['|| echo "::warning title=Coverage::shard ${{ matrix.shard }}: JaCoCo dump failed (agent unreachable / EDT not up)"',
+                          'ls -la "$RUNNER_TEMP/e2e-jacoco-${{ matrix.shard }}.exec" 2>/dev/null \\',
+                          '|| echo "[coverage] no e2e exec produced"'], [line.strip() for line in rest],
+                         "a warning, and the shard itself does not fail")
 
     def test_the_script_exits_with_the_result(self):
         script = ROOT / ".github/scripts/check_e2e_coverage.py"
