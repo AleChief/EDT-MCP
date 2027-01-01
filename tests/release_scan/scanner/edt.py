@@ -120,12 +120,12 @@ def healthy(port: int, limit: float) -> bool:
 class Edt:
     """An EDT started in `box`: workspace box/ws, fixture and Allowed root box/files, its own home folder box/home."""
 
-    def __init__(self, home: Path, box: Path, java: Path | None = None, only_initialize: bool = False):
-        self.box, self.ws, self.files, self.log, self.port = box, box / "ws", box / "files", box / "edt.log", free_port()
+    def __init__(self, home: Path, box: Path, java: Path | None = None, only_initialize: bool = False, port: int | None = None, profile: str = PREFS):
+        self.box, self.ws, self.files, self.log, self.port = box, box / "ws", box / "files", box / "edt.log", port or free_port()
         prefs = self.ws / ".metadata/.plugins/org.eclipse.core.runtime/.settings"
         for folder in (prefs, self.files, box / "home"):
             folder.mkdir(parents=True, exist_ok=True)
-        (prefs / "com.ditrix.edt.mcp.server.prefs").write_text(PREFS, encoding="utf-8")
+        (prefs / "com.ditrix.edt.mcp.server.prefs").write_text(profile, encoding="utf-8")
         exe = launcher(home)
         cmd = [str(exe), *(["-vm", str(java / "bin" / ("java.exe" if WIN else "java"))] if java else []), "-data", str(self.ws), "-nosplash", "-consoleLog", "--launcher.suppressErrors"]
         if only_initialize:

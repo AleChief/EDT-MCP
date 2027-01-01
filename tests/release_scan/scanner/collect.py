@@ -118,25 +118,26 @@ def keep_logs(edt: Edt, evidence: Path) -> None:
             shutil.copy(log, evidence / ("edt" + log.name if log.name.startswith(".") else log.name))
 
 
-def observed(edt: Edt, end: float, evidence: Path | None) -> dict:
+def observed(edt: Edt, end: float, evidence: Path | None, worker: str = "observe.py", more: tuple[str, ...] = (), read: object = None) -> dict:
+    """What the worker process wrote about this EDT, as `read` (record, unless given) puts it together."""
     lines = edt.box / "observed.jsonl"
     lines.touch()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MCP_", "EDT_MCP_", "E2E_"))}
     env.update(MCP_HOST="127.0.0.1", MCP_PORT=str(edt.port), MCP_CALL_TIMEOUT=str(CALL), E2E_BUILDING_RETRY_TIMEOUT=str(RETRY), EDT_MCP_EDT_WORKSPACE=str(edt.ws),
                EDT_MCP_ALLOWED_ROOTS=edt.roots, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-    cmd = [sys.executable, str(ROOT / "observe.py"), "--workspace", str(edt.ws), "--files", str(edt.files), "--probes", str(ROOT / "probes.json"), "--out", str(lines)]
+    cmd = [sys.executable, str(ROOT / worker), "--workspace", str(edt.ws), "--files", str(edt.files), "--probes", str(ROOT / "probes.json"), "--out", str(lines), *more]
     if evidence:
         evidence.mkdir(parents=True, exist_ok=True)
         cmd += ["--evidence", str(evidence)]
     with open(edt.box / "worker.log", "wb") as log:  # never printed: a traceback may quote an answer
-        worker = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=os.name != "nt")
+        asking = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=os.name != "nt")
     try:
-        why = watch(worker, lines, end, STALL)
+        why = watch(asking, lines, end, STALL)
     finally:
-        stop_tree(worker)
+        stop_tree(asking)
         if evidence:
             shutil.copy(edt.box / "worker.log", evidence)
-    return record(lines, why, edt.alive)
+    return (read or record)(lines, why, edt.alive)  # type: ignore[operator]
 
 
 def watch(worker: subprocess.Popen, lines: Path, end: float, stall: float) -> str:
