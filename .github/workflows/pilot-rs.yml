@@ -1,0 +1,251 @@
+name: Pilot of the release scan
+
+# Throwaway and for a fork only: step 1 of the pilot of the release scan (tests/release_scan/pilot.py).
+# One build of this branch is observed against itself and nothing is compared: six jobs, each makes the asked
+# number of attempts in a row, every attempt a new EDT in the same folder and on the same port; the last two jobs
+# ask the probes in reverse. Each job uploads its records, and tests/release_scan/pilot_report.py reads them all:
+#   gh run download RUN --pattern "pilot-rs-*" -D records && python3 tests/release_scan/pilot_report.py records
+# No check depends on this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      attempts:
+        description: "Attempts in a row in each of the six jobs"
+        required: false
+        default: "10"
+        type: string
+  # A workflow that is not on the default branch can be started by hand only after it ran once. The push of the
+  # branch runs the one job that says so, and nothing else.
+  push:
+    branches: [ci/rs-pilot1]
+
+permissions:
+  contents: read
+
+# The inputs of the EDT base, as e2e-tests.yml sets them for EDT 2026.2: .github/scripts/edt-base-key.sh computes
+# the key of the base the E2E shards save from these values (tests/release_scan/test_pilot.py compares the two).
+env:
+  EDT_CHANNEL: "2026.2"
+  EDT_JAVA: "25"
+  EDT_P2: "https://edt.1c.ru/downloads/releases/ruby/2026.2/"
+  ECLIPSE_ARCHIVE: "https://archive.eclipse.org/eclipse/downloads/drops4/R-4.38-202512010920/eclipse-platform-4.38-linux-gtk-x86_64.tar.gz"
+  ECLIPSE_P2: "https://download.eclipse.org/releases/2025-12/"
+  ORBIT_P2: "https://download.eclipse.org/tools/orbit/downloads/drops/R20211213173813/repository/"
+  ORBIT_SIMREL_P2: "https://download.eclipse.org/tools/orbit/simrel/orbit-aggregation/release/4.38.0/"
+  PLATFORM_SUPPORT_IU: "com._1c.g5.v8.dt.platform.support_v8.5.1.feature.feature.group"
+  PROFILING_IU: "com._1c.g5.v8.dt.profiling.feature.feature.group"
+  BSL_EXTENSION_IU: "com._1c.g5.v8.dt.bsl.extension"
+  EXTENSION_IU: "com._1c.g5.v8.dt.extension.feature.group"
+  BP_SCHEME_IU: "com._1c.g5.v8.dt.bp.scheme.feature.feature.group"
+  V8CODESTYLE_IU: "com.e1c.v8codestyle.feature.feature.group"
+  THIRDPARTY_IU: "com._1c.g5.v8.dt.thirdparty.feature.group"
+
+jobs:
+  known:
+    name: Make the workflow known
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Start the pilot by hand - gh workflow run pilot-rs.yml --ref $GITHUB_REF_NAME -f attempts=10"
+
+  # The build job of e2e-tests.yml without the coverage tools.
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.repository != 'DitriXNew/EDT-MCP'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          cache-dependency-path: 'mcp/**/pom.xml'
+
+      - name: Set up Maven
+        uses: ./.github/actions/setup-maven
+
+      - name: EDT channel guard
+        id: edt-channel
+        uses: ./.github/actions/edt-channel-guard
+
+      - name: Cache Tycho P2 repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.m2/repository/.cache/tycho
+            ~/.m2/repository/p2
+          key: ${{ runner.os }}-tycho-p2-${{ hashFiles('**/*.target') }}-${{ steps.edt-channel.outputs.edt-build }}
+          restore-keys: |
+            ${{ runner.os }}-tycho-p2-${{ hashFiles('**/*.target') }}-
+            ${{ runner.os }}-tycho-p2-
+
+      - name: Build the MCP plugin (p2 repository)
+        working-directory: mcp
+        env:
+          MAVEN_OPTS: -Xmx2g -XX:+UseParallelGC
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/mvn-retry.sh" clean verify --batch-mode --no-transfer-progress -T 1C -DskipTests
+
+      - name: Upload plugin p2 repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mcp-plugin-p2
+          path: mcp/repositories/com.ditrix.edt.mcp.server.repository/target/repository
+          if-no-files-found: error
+
+  # Once, before the six jobs: without it each of them would install 1.2 GB from edt.1c.ru at the same time.
+  # The base the E2E shards saved is taken when this branch can see it; otherwise the scanner installs its own,
+  # as the manual release scan does, and it is kept for the jobs and for the next run.
+  base:
+    name: EDT base
+    if: github.event_name == 'workflow_dispatch' && github.repository != 'DitriXNew/EDT-MCP'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs:
+      e2e: ${{ steps.keys.outputs.e2e }}
+      own: ${{ steps.keys.outputs.own }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Cache keys of the EDT base
+        id: keys
+        run: |
+          set -euo pipefail
+          e2e="$(bash .github/scripts/edt-base-key.sh "$EDT_CHANNEL")"
+          build="$(bash .github/scripts/edt-pin.sh "$EDT_CHANNEL" "$EDT_P2")"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+          echo "own=pilot-rs-edt-$EDT_CHANNEL-$build-java$EDT_JAVA-${{ hashFiles('tests/release_scan/scanner/release.py', 'tests/release_scan/scanner/edt.py') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the base of the E2E shards
+        id: e2e
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/edt/eclipse
+          key: ${{ steps.keys.outputs.e2e }}
+          lookup-only: true
+
+      - name: Look for the base of an earlier pilot
+        id: own
+        if: steps.e2e.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
+          key: ${{ steps.keys.outputs.own }}
+          lookup-only: true
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        if: steps.e2e.outputs.cache-hit != 'true' && steps.own.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: ${{ env.EDT_JAVA }}
+
+      - name: Install Xvfb and the GTK runtime
+        if: steps.e2e.outputs.cache-hit != 'true' && steps.own.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/microsoft-prod.list || true
+          sudo apt-get update || sudo apt-get update || true
+          for p in libgtk-3-0t64 libxtst6 libgl1 libasound2t64 libsecret-1-0 libnss3 libwebkit2gtk-4.1-0 fonts-dejavu; do
+            sudo apt-get install -y --no-install-recommends "$p" 2>/dev/null || true
+          done
+          sudo apt-get install -y --no-install-recommends xvfb
+
+      - name: Install the base
+        if: steps.e2e.outputs.cache-hit != 'true' && steps.own.outputs.cache-hit != 'true'
+        timeout-minutes: 60
+        run: python3 tests/release_scan/pilot.py --java "$JAVA_HOME" --edt-version "$EDT_CHANNEL" --only-edt --budget 3300
+
+      - name: Save the base
+        if: steps.e2e.outputs.cache-hit != 'true' && steps.own.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
+          key: ${{ steps.keys.outputs.own }}
+
+  # The budget of pilot.py covers installing the build and every attempt; the step ends later than the budget and
+  # the job later than the step, so the records are uploaded whatever happens: 10 min of setup, 95 of the step.
+  attempts:
+    name: "attempts (job ${{ matrix.job }})"
+    needs: [build, base]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.EDT_JAVA }}
+
+      - name: Download plugin p2 repository
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: mcp-plugin-p2
+          path: plugin-p2
+
+      # The packages of the scan job of e2e-tests.yml: the pilot measures the EDT the scan will run.
+      - name: Install Xvfb and the GTK runtime
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/microsoft-prod.list || true
+          sudo apt-get update || sudo apt-get update || true
+          for p in libgtk-3-0t64 libxtst6 libgl1 libasound2t64 libsecret-1-0 libnss3 libwebkit2gtk-4.1-0 fonts-dejavu; do
+            sudo apt-get install -y --no-install-recommends "$p" 2>/dev/null || true
+          done
+          sudo apt-get install -y --no-install-recommends xvfb
+
+      - name: Restore the base of the E2E shards
+        id: e2e
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/edt/eclipse
+          key: ${{ needs.base.outputs.e2e }}
+
+      - name: Restore the base of the pilot
+        if: steps.e2e.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: tests/release_scan/cache/edt-${{ env.EDT_CHANNEL }}
+          key: ${{ needs.base.outputs.own }}
+
+      - name: Attempts
+        timeout-minutes: 95
+        env:
+          ATTEMPTS: ${{ inputs.attempts }}
+          JOB: ${{ matrix.job }}
+        run: |
+          set -uo pipefail
+          [[ "$ATTEMPTS" =~ ^[1-9][0-9]?$ ]] || { echo "::error::attempts is a number from 1 to 99"; exit 1; }
+          args=(--edt-version "$EDT_CHANNEL" --java "$JAVA_HOME" --build plugin-p2 --attempts "$ATTEMPTS" --job "$JOB"
+                --run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out pilot-records --budget 5100)
+          if [ -x "$RUNNER_TEMP/edt/eclipse/eclipse" ]; then
+            args+=(--edt "$RUNNER_TEMP/edt/eclipse")
+          fi
+          if [ "$JOB" -ge 5 ]; then
+            args+=(--reverse)
+          fi
+          python3 tests/release_scan/pilot.py "${args[@]}"
+
+      # Digests, names of probes and tools, times and counts; the paths of the files an attempt wrote.
+      - name: Upload the records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pilot-rs-${{ matrix.job }}
+          path: pilot-records
+          if-no-files-found: warn
+          retention-days: 30
