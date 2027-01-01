@@ -476,6 +476,7 @@ class Texts(unittest.TestCase):
         for inside in ("~~~", "``", "````x"):
             with self.subTest(inside=inside):
                 self.assertEqual(codes(result(block.format(inside)), result(block.format(inside).replace("\nb\n", "\nc\n"))), ["value-changed"], "still code")
+        self.assertEqual(codes(result("# T\n\n````\na\n```\nb\n````\n"), result("# T\n\n````\na\n```\nc\n````\n")), ["value-changed"], "fewer marks do not close")
 
     def test_a_colon_of_a_labelled_value_counts(self) -> None:
         for old, new in (("**Drive:** C:", "**Drive:** C"), ("**Delimiter:** :", "**Delimiter:**"), ("**Drive:** :C", "**Drive:** C"), ("**Drive** :: C", "**Drive** : C"), ("**Drive:**:C", "**Drive:**C")):
