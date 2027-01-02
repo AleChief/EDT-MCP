@@ -1,0 +1,170 @@
+"""A difference is reported when a second observation of the base and of the build shows the very same one: base,
+build, base, build. The table is run on observations made by the code of the scan from envelopes; two rows run through
+scan.main()."""
+
+import unittest
+
+import scan
+from scanner import catalogue, collect, contract, record
+from stand import PROBES, Stand, answer, build, lines, needs_launcher, tool
+from tables import answer as result
+from tables import observed, refusal, said, text
+
+PLANNED = catalogue.check({"probes": PROBES})
+ALPHA, BETA, GAMMA = PLANNED
+CHANGED = "broken: value-changed alpha 1 alpha.count /n"
+NONE = scan.Seen(reason="no-answer")
+
+
+def tools(*entries: dict) -> dict:
+    return {entry["name"]: contract.sealed(entry) for entry in entries or (tool("alpha"), tool("beta"), tool("gamma"))}
+
+
+def seen(alpha: object = 1, beta: object = "a name", gamma: object = "all", listed: object = None, wrote: bool = False, logged: tuple = ()) -> dict:
+    """The observation of a complete attempt: a number for alpha and a text for beta and for gamma, or the result of
+    each as the server sent it; None for a probe the build was not asked."""
+    sent = ((ALPHA, result({"n": alpha}) if isinstance(alpha, int) else alpha), (BETA, said(text(beta)) if isinstance(beta, str) else beta),
+            (GAMMA, said(text(gamma)) if isinstance(gamma, str) else gamma))
+    probes = {probe.id: record.probe(probe, record.NOT_OFFERED) if made is None else observed(made, probe) for probe, made in sent}
+    return collect.observation(listed or tools(), probes, [], record.files("a" * 16, "b" * 16 if wrote else "a" * 16), record.log(list(logged)))
+
+
+def second(made: object) -> scan.Seen:
+    return NONE if made is None else scan.Seen(made)
+
+
+def told(base: dict, head: dict, again: scan.Seen, repeat: scan.Seen) -> list:
+    rows, _ = scan.differences(base, head, PLANNED)
+    return lines(scan.confirmed(rows, base, head, again, repeat))
+
+
+def failed(word: str, probe: object = None) -> collect.Attempt:
+    return collect.Attempt("failed", word, *((probe.id, probe.tool) if probe else ()))
+
+
+def after(base: dict, failures: tuple, again: object) -> list:
+    """The rows for a build that has no complete attempt, by its two failures and a second observation of the base."""
+    if scan.repeated(base, failures) is None:
+        return []
+    name, row = scan.failing(base, failures, second(again))
+    return lines({**dict.fromkeys(scan.LISTS, []), name: [row]})
+
+
+BASE, HEAD = seen(1), seen(2)
+# (the base observed again, the build observed again): what becomes of the difference of alpha
+AGAIN = {
+    ("same", "same"): [CHANGED],
+    ("same", "other"): ["not_checked: not-repeated alpha alpha.count"],
+    ("same", "none"): ["not_checked: not-confirmed head no-answer alpha alpha.count"],
+    ("other", "same"): ["not_checked: unstable-on-base alpha alpha.count"],
+    ("other", "other"): ["not_checked: unstable-on-base alpha alpha.count"],
+    ("other", "none"): ["not_checked: not-confirmed head no-answer alpha alpha.count"],
+    ("none", "same"): ["not_checked: not-confirmed base no-answer alpha alpha.count"],
+    ("none", "other"): ["not_checked: not-confirmed base no-answer alpha alpha.count"],
+    ("none", "none"): ["not_checked: not-confirmed base no-answer alpha alpha.count"],
+}
+SECOND = {"base": {"same": seen(1), "other": seen(7), "none": None}, "head": {"same": seen(2), "other": seen(5), "none": None}}
+TWICE = (failed("no-answer", BETA), failed("no-answer", BETA))
+# (what the build did twice, the base, the base observed again, the rows)
+FAILURES = [
+    ("the base answers there both times", TWICE, seen(), seen(), ["broken: outcome-changed answer no-answer beta beta.named"]),
+    ("the base answers there with other data", TWICE, seen(), seen(beta="another name"), ["broken: outcome-changed answer no-answer beta beta.named"]),
+    ("the base ends there otherwise the second time", TWICE, seen(), seen(beta=refusal("No")), ["not_checked: unstable-on-base beta beta.named"]),
+    ("the base has no second observation", TWICE, seen(), None, ["not_checked: not-confirmed base no-answer beta beta.named"]),
+    ("the base was refused there both times", TWICE, seen(beta=refusal("No")), seen(beta=refusal("No")), ["broken: outcome-changed refusal no-answer beta beta.named"]),
+    ("the base was not asked there", TWICE, seen(beta=None), seen(beta=None), []),
+    ("the build did not start twice", (failed("server-not-started"),) * 2, seen(), seen(), ["broken: outcome-changed started server-not-started $start $start"]),
+    ("two failures with other words", (failed("no-answer", BETA), failed("no-connection", BETA)), seen(), seen(), []),
+    ("two failures in other places", (failed("no-answer", BETA), failed("no-answer", GAMMA)), seen(), seen(), []),
+]
+
+
+class Confirmation(unittest.TestCase):
+    def test_confirmation(self):
+        self.assertEqual(9, len(AGAIN))
+        self.assertEqual({"value-changed", "not-repeated", "unstable-on-base", "not-confirmed"}, {rows[0].split()[1] for rows in AGAIN.values()}, "each of the four lines of the table is reached")
+        for (base, head), expected in AGAIN.items():
+            with self.subTest(f"the base again: {base}; the build again: {head}"):
+                self.assertEqual(expected, told(BASE, HEAD, second(SECOND["base"][base]), second(SECOND["head"][head])))
+        for name, failures, base, again, expected in FAILURES:
+            with self.subTest(name):
+                self.assertEqual(expected, after(base, failures, again))
+
+    def test_a_second_observation_in_which_the_server_was_not_ready(self):
+        early = seen(1)
+        early = collect.observation(early["tools"], {name: made for name, made in early["probes"].items() if name != "alpha.count"}, ["alpha.count"], early["files"], early["log"])
+        self.assertEqual(["not_checked: not-confirmed base server-not-ready alpha alpha.count"], told(BASE, HEAD, scan.Seen(early), scan.Seen(seen(2))))
+        self.assertEqual(["not_checked: not-confirmed head server-not-ready alpha alpha.count"], told(BASE, HEAD, scan.Seen(seen(1)), scan.Seen(early)))
+        rows, coverage = scan.differences(early, HEAD, PLANNED)
+        self.assertEqual((["not_checked: server-not-ready base alpha alpha.count"], 1, 0), (lines(rows), coverage["not_compared"], coverage["data"]))
+        self.assertEqual([], scan.candidates(rows))
+
+    def test_a_probe_that_answers_as_the_base_is_never_looked_at_again(self):
+        # beta is the same in the base and in the build: whatever it answers later, it has no row.
+        for base in (seen(1), seen(1, beta="other"), None):
+            for head in (seen(2), seen(2, beta="other"), None):
+                with self.subTest(f"{base and base['probes']['beta.named']['fr']} {head and head['probes']['beta.named']['fr']}"):
+                    rows = told(BASE, HEAD, second(base), second(head))
+                    self.assertFalse([row for row in rows if "beta" in row])
+        self.assertEqual([], told(BASE, BASE, NONE, NONE))
+
+    def test_what_is_not_confirmed_at_all(self):
+        reworded = seen(beta="a new name", listed=tools(tool("alpha"), tool("beta", description="Names it."), tool("gamma"), tool("delta")))
+        rows, _ = scan.differences(seen(), reworded, PLANNED)
+        self.assertEqual([], scan.candidates(rows), "rows of the contract and rows under not_assessed are not looked at again")
+        self.assertEqual(["not_assessed: added delta contract", "not_assessed: changed beta contract", "not_assessed: changed beta text beta.named"], lines(rows))
+        removed = seen(2, listed=tools(tool("alpha"), tool("beta")))
+        rows, _ = scan.differences(seen(), removed, PLANNED)
+        self.assertEqual(["alpha.count"], scan.candidates(rows))
+        kept = lines(scan.confirmed(rows, seen(), removed, NONE, NONE))
+        self.assertEqual(["contract_changes: gamma tool-removed", "not_checked: not-confirmed base no-answer alpha alpha.count"], kept, "a row of the contract stays whatever is confirmed")
+        effects = seen(wrote=True, logged=("Boom",))
+        rows, _ = scan.differences(seen(), effects, PLANNED)
+        self.assertEqual(["$files", "$log"], scan.candidates(rows), "what an attempt wrote and logged is looked at again as a probe is")
+        self.assertEqual(["not_checked: not-repeated $files $files", "not_checked: unstable-on-base $log $log"],
+                         lines(scan.confirmed(rows, seen(), effects, scan.Seen(seen(logged=("Other",))), scan.Seen(seen(logged=("Boom",))))))
+
+    def test_the_result_of_a_run(self):
+        empty = dict.fromkeys(scan.LISTS, [])
+        for name, rows, expected in (
+                ("nothing", {}, "clean"),
+                ("rows under not_assessed only", {"not_assessed": [{"code": "retried"}]}, "clean"),
+                ("something not checked", {"not_checked": [{"code": "not-repeated"}], "not_assessed": [{"code": "added"}]}, "incomplete"),
+                ("something broken", {"broken": [{"code": "value-changed"}]}, "problems"),
+                ("something lost beside something not checked", {"lost_fields": [{"code": "key-lost"}], "not_checked": [{"code": "not-repeated"}]}, "problems"),
+                ("a change of the contract", {"contract_changes": [{"change": "changed"}]}, "problems")):
+            with self.subTest(name):
+                self.assertEqual(expected, scan.verdict({**empty, **rows}))
+        self.assertEqual("recorded", scan.verdict(empty, recorded=True))
+        self.assertEqual("incomplete", scan.verdict({**empty, "not_checked": [{"code": "not-reached"}]}, recorded=True))
+
+
+@needs_launcher
+class ConfirmationInAScan(unittest.TestCase):
+    def test_confirmation_in_a_scan(self):
+        with Stand() as stand:
+            kept = stand.recorded(build(), "b0")
+            with self.subTest("the build differs every time"):
+                run = stand.scan(build(calls={"alpha": answer({"n": 2})}), build(), "--saved-base", str(kept), "--base-name", "b0")
+                self.assertEqual((1, "problems", [CHANGED]), (run.code, run.result, run.lines))
+                self.assertEqual("kept", run.document["scan"]["baseline"])
+                self.assertEqual((1, 2, 3), (len(run.journal("base", "start")), len(run.journal("head", "start")), run.document["scan"]["attempts"]),
+                                 "the kept observation, the build, the base again, the build again: and no third look at the build")
+            with self.subTest("the build differs in its first start only"):
+                run = stand.scan(build({"calls": {"alpha": answer({"n": 2})}}), build(), "--saved-base", str(kept), "--base-name", "b0")
+                self.assertEqual((3, "incomplete", ["not_checked: not-repeated alpha alpha.count"]), (run.code, run.result, run.lines))
+                self.assertEqual((1, 2), (len(run.journal("base", "start")), len(run.journal("head", "start"))))
+            with self.subTest("the server of the build goes down on the same probe twice"):
+                down = {"calls": {"beta": {"does": "drop"}}}
+                run = stand.scan(build(down, down), build(), "--saved-base", str(kept), "--base-name", "b0")
+                self.assertEqual((1, "problems", ["broken: outcome-changed answer no-connection beta beta.named", "not_checked: not-reached head no-connection beta 2 beta.named"]),
+                                 (run.code, run.result, run.lines))
+                self.assertEqual((1, 2, 3), (len(run.journal("base", "start")), len(run.journal("head", "start")), run.coverage["not_compared"]))
+            with self.subTest("the build differs and nothing is there to look at the base again with"):
+                run = stand.scan(build(calls={"alpha": answer({"n": 2})}), None, "--saved-base", str(kept), "--base-name", "b0")
+                self.assertEqual((3, "incomplete", ["not_checked: not-confirmed base baseline-missing alpha alpha.count"]), (run.code, run.result, run.lines))
+                self.assertEqual(1, len(run.journal("head", "start")))
+
+
+if __name__ == "__main__":
+    unittest.main()
