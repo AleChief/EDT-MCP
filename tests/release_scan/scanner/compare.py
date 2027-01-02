@@ -25,12 +25,14 @@ class Unclassified(Exception):
 @dataclass(frozen=True)
 class Difference:
     """What differs between two records, and for a probe the class it is counted in: `not_offered`, `unobserved` (it
-    holds an array that is not compared item by item), `data` (its structured content is compared) or `outcome_only`."""
+    holds an array that is not compared item by item), `data` (its structured content is compared) or `outcome_only`.
+    `contract_changes` are the rows of scanner.contract: two records of a probe give none."""
 
     broken: tuple = ()
     lost_fields: tuple = ()
     not_assessed: tuple = ()
     coverage: object = None
+    contract_changes: tuple = ()
 
 
 def probe(base: dict, build: dict) -> Difference:
