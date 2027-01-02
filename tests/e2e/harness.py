@@ -533,6 +533,26 @@ class E2ESkip(Exception):
     """
 
 
+class SchemaViolation(AssertionError):
+    """An answer breaks the outputSchema its tool advertises. Raised by call(), it carries that answer as
+    `result`."""
+
+    result = None
+
+
+class SchemaUnsupported(AssertionError):
+    """An outputSchema uses a keyword or a type validate_output_schema does not know, so the answer could
+    not be checked against it."""
+
+
+class ToolNotDeclared(AssertionError):
+    """tools/list does not advertise the tool that answered, so there is no outputSchema to check."""
+
+
+class MalformedAnswer(ValueError):
+    """A response body that is not the JSON-RPC answer to the request it came for."""
+
+
 def _fail(msg):
     raise E2EAssertion(msg)
 
@@ -691,7 +711,7 @@ def _extract_text(result):
     return ""
 
 
-def _parse_response(text):
+def _parse_response(text, loads=json.loads):
     """Parse a Streamable-HTTP response body: a bare JSON object, or SSE event frames.
 
     Robust to multiple events and `event:`/`id:`/`data:` lines (the 2025-11-25
@@ -699,7 +719,7 @@ def _parse_response(text):
     object (the one carrying result/error)."""
     t = text.strip()
     if t.startswith("{"):
-        return json.loads(t)
+        return loads(t)
     events, cur = [], []
     for line in t.splitlines():
         if line.startswith("data:"):
@@ -712,12 +732,48 @@ def _parse_response(text):
         events.append("\n".join(cur))
     for payload in reversed(events):
         try:
-            obj = json.loads(payload)
+            obj = loads(payload)
             if isinstance(obj, dict) and ("result" in obj or "error" in obj):
                 return obj
         except Exception:
             pass
-    return json.loads(t)  # last resort: raise with detail
+    return loads(t)  # last resort: raise with detail
+
+
+# Set while observe_call() or list_tools() runs: every answer read meanwhile must be the JSON-RPC answer
+# to its own request. Anywhere else a body is read as before.
+_read_strictly = threading.local()
+
+
+@contextlib.contextmanager
+def _strict_answers():
+    before = getattr(_read_strictly, "on", False)
+    _read_strictly.on = True
+    try:
+        yield
+    finally:
+        _read_strictly.on = before
+
+
+def _not_json(constant):
+    raise ValueError("%s is not JSON" % constant)
+
+
+def _strict_answer(text, request_id):
+    """The JSON-RPC answer to request `request_id` in a response body, or MalformedAnswer: the body is not
+    JSON (NaN and Infinity are not), carries another id or protocol, or does not hold exactly one of a
+    result and an error, each an object."""
+    try:
+        raw = _parse_response(text, lambda payload: json.loads(payload, parse_constant=_not_json))
+    except (ValueError, RecursionError) as error:
+        raise MalformedAnswer("the body is not JSON") from error
+    if not isinstance(raw, dict) or raw.get("jsonrpc") != "2.0":
+        raise MalformedAnswer("the body is not a JSON-RPC 2.0 message")
+    if type(raw.get("id")) is not type(request_id) or raw["id"] != request_id:
+        raise MalformedAnswer("the body answers another request")
+    if ("result" in raw) == ("error" in raw) or not isinstance(raw.get("result", raw.get("error")), dict):
+        raise MalformedAnswer("the body holds no result or error of its own")
+    return raw
 
 
 # Set once a call times out. After that the server is still busy with work nobody can cancel,
@@ -760,9 +816,25 @@ def rpc_message(method, params=_NO_PARAMS, request_id=None):
     return message
 
 
+_SEND_HOOKS = []
+
+
+def on_send(hook):
+    """Call hook(method, params) before every message this module sends, whoever sends it: a call, the
+    handshake, a readiness poll, a raw request. What the hook raises stops that message and reaches the
+    caller, so it should be a type of the hook's own: observe_call() reads an OSError as a lost connection.
+    A body that is not one JSON-RPC message comes as (None, None); a request without a body does not come
+    at all."""
+    _SEND_HOOKS.append(hook)
+
+
 def _http_request(message=None, session=None, origin=None, http_method="POST", url=None):
     """The urllib request of one message to the MCP endpoint; `message` None sends no body, as a DELETE does."""
     data = json.dumps(message).encode("utf-8") if message is not None else None
+    if message is not None:
+        known = message if isinstance(message, dict) else {}
+        for hook in _SEND_HOOKS:
+            hook(known.get("method"), known.get("params"))
     return urllib.request.Request(url or MCP_URL, data=data, headers=_request_headers(session, origin),
                                   method=http_method)
 
@@ -770,11 +842,12 @@ def _http_request(message=None, session=None, origin=None, http_method="POST", u
 def _post(method, params):
     global _REQUEST_ID, _SESSION_ID
     _REQUEST_ID += 1
+    request_id = _REQUEST_ID
     if _TIMED_OUT:
         raise E2ECallTimeout(
             "refusing to send %s: %s, so the run is over. (The latch, not a new timeout - see "
             "_TIMED_OUT.)" % (method, _ABORT_REASON))
-    req = _http_request(rpc_message(method, params, _REQUEST_ID), session=_SESSION_ID)
+    req = _http_request(rpc_message(method, params, request_id), session=_SESSION_ID)
     try:
         with urllib.request.urlopen(req, timeout=CALL_TIMEOUT) as resp:
             sid = resp.headers.get(SESSION_HEADER)
@@ -799,6 +872,8 @@ def _post(method, params):
     except (TimeoutError, socket.timeout) as e:
         _arm_timeout_latch(method, params)
         raise _call_timeout_error(e, method, params)
+    if getattr(_read_strictly, "on", False):
+        return _strict_answer(text, request_id)
     return _parse_response(text)
 
 
@@ -908,28 +983,47 @@ def _is_transient_building(result):
 _OUTPUT_SCHEMAS = None
 
 
+def _listed_tools():
+    """Every entry of tools/list, page after page."""
+    params, cursors = {}, set()
+    while True:
+        raw = _post("tools/list", params)
+        page = raw.get("result", {})
+        if "error" in raw or not isinstance(page.get("tools"), list):
+            raise AssertionError("tools/list: cannot load outputSchema contracts: %r" % raw)
+        yield from page["tools"]
+        cursor = page.get("nextCursor")
+        if not cursor:
+            break
+        if cursor in cursors:
+            raise AssertionError("tools/list: repeated nextCursor %r" % cursor)
+        cursors.add(cursor)
+        params = {"cursor": cursor}
+
+
+def list_tools():
+    """Every entry of tools/list, all pages, as the server sent them and in its order.
+
+    Read strictly (MalformedAnswer). An AssertionError when the list cannot be trusted: an error instead of
+    a page, a cursor or a tool name that comes twice, an entry that is no object with a name."""
+    with _strict_answers():
+        tools = list(_listed_tools())
+    names = set()
+    for tool in tools:
+        name = tool.get("name") if isinstance(tool, dict) else None
+        if not isinstance(name, str) or name in names:
+            raise AssertionError("tools/list: an entry without a name of its own, at position %d" % len(names))
+        names.add(name)
+    return tools
+
+
 def _output_schemas(refresh=False):
     """Cache each advertised tool's contract, including explicit schema-free entries."""
     global _OUTPUT_SCHEMAS
     if refresh:
         _OUTPUT_SCHEMAS = None
     if _OUTPUT_SCHEMAS is None:
-        schemas, params, cursors = {}, {}, set()
-        while True:
-            raw = _post("tools/list", params)
-            page = raw.get("result", {})
-            if "error" in raw or not isinstance(page.get("tools"), list):
-                raise AssertionError("tools/list: cannot load outputSchema contracts: %r" % raw)
-            for tool in page["tools"]:
-                schemas[tool["name"]] = tool.get("outputSchema")
-            cursor = page.get("nextCursor")
-            if not cursor:
-                break
-            if cursor in cursors:
-                raise AssertionError("tools/list: repeated nextCursor %r" % cursor)
-            cursors.add(cursor)
-            params = {"cursor": cursor}
-        _OUTPUT_SCHEMAS = schemas
+        _OUTPUT_SCHEMAS = {tool["name"]: tool.get("outputSchema") for tool in _listed_tools()}
     return _OUTPUT_SCHEMAS
 
 
@@ -939,8 +1033,8 @@ def validate_output_schema(value, schema, tool, path="$"):
     Annotation keywords do not constrain instances. Unknown validation keywords fail
     closed so a new server schema feature cannot silently weaken this check.
     """
-    def fail(rule, detail):
-        raise AssertionError("%s structuredContent %s: %s: %s" % (tool, path, rule, detail))
+    def fail(rule, detail, error=SchemaViolation):
+        raise error("%s structuredContent %s: %s: %s" % (tool, path, rule, detail))
 
     if isinstance(schema, bool):
         if not schema:
@@ -951,7 +1045,7 @@ def validate_output_schema(value, schema, tool, path="$"):
                  "default", "examples"}
     for keyword in schema:
         if keyword not in supported:
-            fail("unsupported schema keyword", keyword)
+            fail("unsupported schema keyword", keyword, SchemaUnsupported)
     types = schema.get("type")
     if types is not None:
         types = types if isinstance(types, list) else [types]
@@ -961,7 +1055,7 @@ def validate_output_schema(value, schema, tool, path="$"):
                    "integer": type(value) in (int, float) and value % 1 == 0,
                    "number": type(value) in (int, float)}
         if any(t not in matches for t in types):
-            fail("type", "unsupported type %r" % types)
+            fail("type", "unsupported type %r" % types, SchemaUnsupported)
         if not any(matches[t] for t in types):
             fail("type", "expected %r, got %s" % (types, type(value).__name__))
     if "enum" in schema:
@@ -998,8 +1092,8 @@ def validate_output_schema(value, schema, tool, path="$"):
                 validate_output_schema(member, properties[name], tool, member_path)
             elif "additionalProperties" in schema:
                 if schema["additionalProperties"] is False:
-                    raise AssertionError("%s structuredContent %s: additionalProperties: unexpected property"
-                                         % (tool, member_path))
+                    raise SchemaViolation("%s structuredContent %s: additionalProperties: unexpected property"
+                                          % (tool, member_path))
                 validate_output_schema(member, schema["additionalProperties"], tool, member_path)
     if isinstance(value, list) and "items" in schema:
         for index, member in enumerate(value):
@@ -1015,11 +1109,15 @@ def _validate_tool_output(tool, result):
     if tool not in schemas:
         schemas = _output_schemas(refresh=True)
     if tool not in schemas:
-        raise AssertionError("%s structuredContent $: outputSchema discovery: tool is not advertised "
-                             "by tools/list; enable its toolset before calling it" % tool)
+        raise ToolNotDeclared("%s structuredContent $: outputSchema discovery: tool is not advertised "
+                              "by tools/list; enable its toolset before calling it" % tool)
     schema = schemas[tool]
     if schema is not None:
-        validate_output_schema(result.structured, schema, tool)
+        try:
+            validate_output_schema(result.structured, schema, tool)
+        except SchemaViolation as violation:
+            violation.result = result
+            raise
 
 
 def call(tool, arguments):
@@ -1079,6 +1177,53 @@ def call(tool, arguments):
             return result
         attempt += 1
         time.sleep(min(2 * attempt, 10))
+
+
+# How a call can end, for a suite that compares calls instead of asserting on them. Decided here and only
+# here, by the envelope and by the type of the exception: never by the text of either.
+CALL_OUTCOMES = ("answer", "refusal", "protocol-error", "schema-violation", "malformed", "no-answer",
+                 "no-connection")
+
+
+def _answer_outcome(result):
+    if result.rpc_error is not None:
+        return "protocol-error"
+    return "refusal" if result.is_error else "answer"
+
+
+def observe_call(tool, arguments):
+    """call(), told as (outcome, Result): how the call ended, one of CALL_OUTCOMES, and what was answered.
+
+    The answer is read strictly (MalformedAnswer) and is None when there is none to read: "malformed",
+    "no-answer" (the deadline passed, or an earlier call never answered and nothing is sent any more) and
+    "no-connection". "refusal" is an answer flagged isError; a structuredContent that says success: false
+    is data of an "answer". "schema-violation" keeps the answer that broke its outputSchema.
+
+    Anything else call() raises is not an outcome of the call and is raised here too: a schema this suite
+    cannot check (SchemaUnsupported, ToolNotDeclared), a skip, a failed assertion of a followed job, and
+    whatever an on_send hook raises."""
+    try:
+        with _strict_answers():
+            result = call(tool, arguments)
+    except SchemaViolation as violation:
+        return "schema-violation", violation.result
+    except MalformedAnswer:
+        return "malformed", None
+    except (E2ECallTimeout, TimeoutError):
+        return "no-answer", None
+    except (OSError, http.client.HTTPException):
+        return "no-connection", None
+    return _answer_outcome(result), result
+
+
+def read_answer(text, request_id):
+    """(outcome, Result) of a response body received for request `request_id`, as observe_call reads it
+    before the schema check: "answer", "refusal" or "protocol-error" with the Result, or ("malformed", None)."""
+    try:
+        result = Result(_strict_answer(text, request_id))
+    except MalformedAnswer:
+        return "malformed", None
+    return _answer_outcome(result), result
 
 
 # A confirmed delete runs as a background job (#1080). A call that does not pass its own waitSeconds gets
@@ -1406,6 +1551,13 @@ def _is_read_only_model_action(tool, args):
         return isinstance(args, dict) and args.get("mode") == "list"
     return (isinstance(args, dict) and isinstance(args.get("action"), str)
             and args["action"] in READ_ONLY_MODEL_ACTIONS.get(tool, ()))
+
+
+def is_read_only_call(tool, arguments):
+    """Whether the suite knows this call of a tool that can write as one that only reads: an action of
+    READ_ONLY_MODEL_ACTIONS, or the reading mode of move_methods, manage_tech_log, sort_metadata or the
+    Workmate editor. False for any other call, a call of a tool that never writes included."""
+    return _is_read_only_model_action(tool, arguments)
 
 
 def _call_moves_the_fixture_model(tool, args, structured):

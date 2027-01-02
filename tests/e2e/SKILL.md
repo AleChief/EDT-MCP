@@ -212,6 +212,7 @@ The orchestrator discovers `@e2e_test` functions, runs them serially, `reset_fix
 - Markdown tables: `split_markdown_row`.
 - LanguageTool: `languagetool_unavailable_sentinel`, `languagetool_installed`, `assert_languagetool_error`, `assert_languagetool_success_allowed`.
 - Wire level: `rpc_message`, `raw_request`, `open_raw_session`, `raw_tool_call` — the public alternative to `harness._post`.
+- For a suite that compares calls instead of asserting on them: `observe_call` returns how a call ended, one of `CALL_OUTCOMES`, with the answer; `read_answer` reads a response body the same strict way; `list_tools` returns `tools/list` as the server sent it; `on_send` hooks every outgoing message; `is_read_only_call` tells a reading call of a tool that can write. A failed schema check has a type: `SchemaViolation`, `SchemaUnsupported`, `ToolNotDeclared`. The log ratchet opens `emit_log_probe` and `plugin_log_errors`.
 - Formatter pins: `read_host_contracts.py` checks read tools against `resources/stdio-read-*.json`; a formatter change updates those baselines.
 
 ```python

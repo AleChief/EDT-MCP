@@ -171,6 +171,18 @@ def _collect_our_errors(workspace, token):
     return found, saw_probe
 
 
+def emit_log_probe():
+    """The open name of the probe above, for another suite that must prove whose log it reads: makes the
+    server write a run-unique line into its own log and returns the token to look for."""
+    return _emit_log_probe()
+
+
+def plugin_log_errors(workspace, token=None):
+    """The open name of the collector above: ({normalized message: count} of the plugin's ERROR entries in
+    the log of `workspace`, stamped since this process imported the harness; whether `token` was found)."""
+    return _collect_our_errors(workspace, token)
+
+
 @e2e_test(tool="_edt_log_ratchet", kind="read", last=True)
 def test_run_adds_no_unbaselined_error_entries_to_the_edt_log():
     workspace_override = os.environ.get("EDT_MCP_EDT_WORKSPACE")
