@@ -80,10 +80,10 @@ RULES = [
     ("R26", "test_deadlines", "test_deadlines"),
     ("R51", "test_ci_decisions", "test_ci_decisions"),
     ("#1720", "test_issue_1720", "test_issue_1720_pairs_are_never_silent"),
-    (" ".join(f"L{number}" for number in range(1, 14)), "test_known_limits", "test_known_limits"),
+    (" ".join(f"L{number}" for number in range(1, 15)), "test_known_limits", "test_known_limits"),
 ]
 # How many rules there are under each letter.
-NUMBERED = {"G": 4, "T": 8, "CL": 1, "OC": 2, "JS": 7, "KB": 1, "RM": 2, "FX": 4, "CT": 7, "RC": 1, "AT": 5, "BV": 2, "MR": 1, "YM": 6, "SF": 4, "ST": 1, "RD": 1, "L": 13}
+NUMBERED = {"G": 4, "T": 8, "CL": 1, "OC": 2, "JS": 7, "KB": 1, "RM": 2, "FX": 4, "CT": 7, "RC": 1, "AT": 5, "BV": 2, "MR": 1, "YM": 6, "SF": 4, "ST": 1, "RD": 1, "L": 14}
 CARRIED = ("R24", "R26", "R51", "#1720")
 SOURCES = [HERE / "scan.py", HERE / "observe.py", HERE / "ci.py", *sorted((HERE / "scanner").glob("*.py"))]
 WORD = re.compile(r"[a-z]+(?:-[a-z]+)+")  # the form every code has

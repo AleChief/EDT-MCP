@@ -23,7 +23,8 @@ Everything a build says falls into one of three classes.
   items of an array of objects are told apart by the fields the probe names as their `identity`; the order of an array
   is compared where the probe names it `ordered`.
 - The kinds of the elements of `content` (a text, an image, a resource), in their order.
-- What the calls leave behind: a file written into the workspace, an error of the plugin in the EDT log.
+- What the calls leave behind: a file written, changed or removed in the two projects of the fixture or in the folder
+  of its files, an error of the plugin in the EDT log.
 - Whether EDT and the server start and the two projects load.
 
 **Left out by the probe, with a reason.** `probes.json` may name a field `volatile`, an array `unordered`, a text
@@ -151,7 +152,7 @@ Under `broken`:
 | `type-changed` | a field has another JSON type: `expected` and `actual` |
 | `value-changed` | a field has another value |
 | `order-changed` | the items of an `ordered` array come in another order |
-| `files-written` | the calls of the new build wrote into the workspace, those of the base did not |
+| `files-written` | the calls of the new build changed the files of the two projects or of the fixture, those of the base did not |
 | `error-logged` | the plugin logged an error that the base did not; `signature` is the digest of the error |
 
 Under `lost_fields`:
@@ -222,7 +223,7 @@ Under `not_checked`, for a probe or a side:
 `server-not-started`, `tools-list-failed`, `fixture-not-loaded`, `fixture-not-settled`. A JSON type: `null`,
 `boolean`, `number`, `string`, `object`, `array`. A `reason` is one of the failures among these or a code of
 `not_checked`. The pseudo-probes `$start`, `$files` and `$log` stand for the start of an attempt, the files of the
-workspace and the EDT log.
+two projects and of the fixture, and the EDT log.
 
 ## On your machine
 
@@ -298,6 +299,9 @@ Before a finding on your machine is taken for a change, scan the build against i
 - A string, or a string item of an array, under a key named `message`, `hint`, `note`, `report`, `help`, `error`,
   `reason`, `warning` or `description`, or under the same name with a final `s`, is wording: a change in it is named
   under `not_assessed`, unless the probe asks for an exact comparison.
+- Files are watched in the two projects of the fixture and in the folder of its files, as they are before the probes
+  and after them: what a call writes anywhere else, the `.metadata` of the workspace included, or writes and takes
+  back, is not seen.
 
 ## Files
 

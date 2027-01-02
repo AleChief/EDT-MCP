@@ -5,13 +5,16 @@ the sentence goes with it; a sentence without a row, or a row without a sentence
 from __future__ import annotations
 
 import re
+import tempfile
 import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
 
+import observe
 import scan
-from scanner import catalogue, collect, compare, contract
+from scanner import catalogue, collect, compare, contract, record
 from stand import LIMITS, lines, tool
 from tables import answer, asked, names, observed, refusal, said, text, told
 from test_confirmation import BETA, GAMMA, PLANNED, failed, second, seen, tools
@@ -170,6 +173,34 @@ def wording(test: unittest.TestCase) -> None:
     test.assertEqual(["broken: value-changed /messaged x1"], rows(answer({"messaged": "A"}), answer({"messaged": "B"})), "another name is no wording")
 
 
+def files_elsewhere(test: unittest.TestCase) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        ws, files, home = Path(folder) / "ws", Path(folder) / "files", Path(folder) / "home"
+        for made in (ws / "Demo" / "src", ws / "DemoExt" / "src", ws / ".metadata", ws / "Other", files / "cf", home):
+            made.mkdir(parents=True)
+        module = ws / "Demo" / "src" / "Module.bsl"
+        module.write_bytes(b"one")
+        watched = observe.Observer.projects(types.SimpleNamespace(ws=ws, files=files))  # type: ignore[arg-type]
+        test.assertEqual([ws / "Demo", ws / "DemoExt", files], watched, "the two projects and the folder of the files of the fixture")
+        before = record.tree(watched)
+
+        def told() -> list:
+            found = compare.files(record.files(before, before), record.files(before, record.tree(watched)))
+            return [row["code"] for row in found.broken]
+        for place in (ws / ".metadata" / ".log", ws / "Other" / "Module.bsl", home / "settings", Path(folder) / "anywhere"):
+            place.write_bytes(b"written")
+        test.assertEqual([], told(), "a file anywhere else")
+        (ws / "Demo" / "src" / "New.bsl").write_bytes(b"new")
+        (ws / "Demo" / "src" / "New.bsl").unlink()
+        module.write_bytes(b"two")
+        module.write_bytes(b"one")
+        test.assertEqual([], told(), "a file that is written and taken back")
+        for place in (ws / "DemoExt" / "src" / "New.bsl", files / "cf" / "New.xml"):
+            place.write_bytes(b"new")
+            test.assertEqual(["files-written"], told(), "a file of what is watched")
+            place.unlink()
+
+
 # (the sentence of the README, what shows the scan doing so)
 KNOWN = [
     ("A defect that `master` already has is not a finding.", already_on_master),
@@ -192,6 +223,8 @@ KNOWN = [
     ("A text that names a version or a time differs in every scan; its probe carries `unread.ignored` with a reason.", version_and_time),
     ("A string, or a string item of an array, under a key named `message`, `hint`, `note`, `report`, `help`, `error`, `reason`, `warning` or `description`, "
      "or under the same name with a final `s`, is wording: a change in it is named under `not_assessed`, unless the probe asks for an exact comparison.", wording),
+    ("Files are watched in the two projects of the fixture and in the folder of its files, as they are before the probes and after them: "
+     "what a call writes anywhere else, the `.metadata` of the workspace included, or writes and takes back, is not seen.", files_elsewhere),
 ]
 
 
