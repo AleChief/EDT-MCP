@@ -63,13 +63,44 @@ def typ(types: str | list[str], tag: str = "Type") -> str:
     return f"<{tag}>{body}{''.join(QUAL.get(t, '') for t in types)}</{tag}>"
 
 
-def child(tag: str, name: str, seed: str, props: str = "", kids: str = "", syn: str = "") -> str:
-    return (f'<{tag} uuid="{uuid(seed + tag + name)}"><Properties><Name>{name}</Name>{loc("Synonym", syn or name)}<Comment/>{props}</Properties>'
+def child(tag: str, name: str, seed: str, props: str = "", kids: str = "", syn: str = "", info: str = "") -> str:
+    return (f'<{tag} uuid="{uuid(seed + tag + name)}">{info}<Properties><Name>{name}</Name>{loc("Synonym", syn or name)}<Comment/>{props}</Properties>'
             + (f"<ChildObjects>{kids}</ChildObjects>" if kids else "") + f"</{tag}>")
 
 
 def items(tag: str, values: list[str], item: str = "xr:Item") -> str:
     return f"<{tag}>" + "".join(f'<{item} xsi:type="xr:MDObjectRef">{v}</{item}>' for v in values) + f"</{tag}>" if values else f"<{tag}/>"
+
+
+# The types the platform makes of an object or of its part, by its tag and in the order Designer dumps them: the category of a type,
+# or "name:category" where the name of the type is not the tag followed by the category.
+_OBJECT, _RECORDS = "Object Ref Selection List Manager", "Record Manager Selection List RecordSet RecordKey"
+GENERATED = {
+    "Catalog": _OBJECT, "Document": _OBJECT, "Task": _OBJECT, "ExchangePlan": _OBJECT, "BusinessProcess": _OBJECT + " RoutePointRef",
+    "ChartOfAccounts": _OBJECT + " ExtDimensionTypes ExtDimensionTypesRow",
+    "ChartOfCharacteristicTypes": "Object Ref Selection List Characteristic:Characteristic Manager",
+    "ChartOfCalculationTypes": _OBJECT + "".join(f" {t}CalculationTypes{row}:{t}CalculationTypes{row}" for t in ("Displacing", "Base", "Leading") for row in ("", "Row")),
+    "Enum": "Ref Manager List", "Constant": "Manager ValueManager ValueKey", "Report": "Object Manager", "DataProcessor": "Object Manager",
+    "InformationRegister": _RECORDS + " RecordManager", "AccumulationRegister": _RECORDS, "CalculationRegister": _RECORDS + " RecalculationsManager:Recalcs",
+    "AccountingRegister": "Record ExtDimensions RecordSet RecordKey Selection List Manager", "Recalculation": "Record Manager RecordSet",
+    "Sequence": "Record Manager RecordSet", "DocumentJournal": "Selection List Manager", "FilterCriterion": "Manager List",
+    "SettingsStorage": "Manager", "WSReference": "Manager", "DefinedType": "DefinedType:DefinedType", "IntegrationService": "Manager",
+    "IntegrationServiceChannel": "Manager", "ExternalDataSource": "Manager TablesManager CubesManager",
+    "Table": "Manager Object Ref List Record RecordSet RecordKey RecordManager", "TabularSection": "TabularSection TabularSectionRow",
+}
+
+
+def generated(tag: str, path: str, scope: str = "", lead: str = "", more: str = "") -> str:
+    """InternalInfo of an object or of its part: the types made of it, each with ids of its own. Designer always dumps them, and EDT
+    gives the types of a dump without them new ids at every import. The names of a tabular section and of a table start with `lead`."""
+    out = more
+    for entry in GENERATED.get(tag, "").split():
+        name, _, category = entry.rpartition(":")
+        name = name or (lead or tag) + category
+        seed = f"{scope}{tag}.{path}.{name}."
+        out += (f'<xr:GeneratedType name="{name}.{path}" category="{category}"><xr:TypeId>{uuid(seed + "TypeId")}</xr:TypeId>'
+                f'<xr:ValueId>{uuid(seed + "ValueId")}</xr:ValueId></xr:GeneratedType>')
+    return f"<InternalInfo>{out}</InternalInfo>" if out else ""
 
 
 class Obj:
@@ -461,7 +492,7 @@ OBJECTS: list[Obj] = [
         props="<ChartOfAccounts>ChartOfAccounts.Хозрасчетный</ChartOfAccounts><Correspondence>true</Correspondence>"),
     Obj("CalculationRegister", "Начисления", "Начисления", dims=[("Сотрудник", "Сотрудник", STR)], res=[("Результат", "Результат", NUM)], modules={"Ext/RecordSetModule.bsl": ""},
         kids="<Recalculation>ПерерасчетНачислений</Recalculation>",
-        extra={"Recalculations/ПерерасчетНачислений.xml": HEAD + f"<MetaDataObject {NS}>\n" + child("Recalculation", "ПерерасчетНачислений", "calc", "", child("Dimension", "Сотрудник", "recalc", "<RegisterDimension>CalculationRegister.Начисления.Dimension.Сотрудник</RegisterDimension>")) + "\n</MetaDataObject>\n"}, props="<ChartOfCalculationTypes>ChartOfCalculationTypes.ОсновныеНачисления</ChartOfCalculationTypes><Periodicity>Month</Periodicity>"),
+        extra={"Recalculations/ПерерасчетНачислений.xml": HEAD + f"<MetaDataObject {NS}>\n" + child("Recalculation", "ПерерасчетНачислений", "calc", "", child("Dimension", "Сотрудник", "recalc", "<RegisterDimension>CalculationRegister.Начисления.Dimension.Сотрудник</RegisterDimension>"), info=generated("Recalculation", "Начисления.ПерерасчетНачислений")) + "\n</MetaDataObject>\n"}, props="<ChartOfCalculationTypes>ChartOfCalculationTypes.ОсновныеНачисления</ChartOfCalculationTypes><Periodicity>Month</Periodicity>"),
     Obj("ChartOfAccounts", "Хозрасчетный", "План счетов", attrs=[("Комментарий", "Комментарий", STR)], modules={"Ext/ObjectModule.bsl": ""},
         kids=child("AccountingFlag", "Количественный", "acc", typ("xs:boolean")) + child("ExtDimensionAccountingFlag", "Суммовой", "acc", typ("xs:boolean")),
         props="<ExtDimensionTypes>ChartOfCharacteristicTypes.ВидыСубконто</ExtDimensionTypes><MaxExtDimensionCount>3</MaxExtDimensionCount><CodeMask>@@@.@@</CodeMask>",
@@ -515,10 +546,10 @@ OBJECTS: list[Obj] = [
     Obj("DocumentNumerator", "Единый", "Единый", props="<NumberType>String</NumberType><NumberLength>9</NumberLength><NumberPeriodicity>Year</NumberPeriodicity>"),
     Obj("WSReference", "СервисКурсов", "Сервис курсов", props="<LocationURL>http://example.org/rates?wsdl</LocationURL>"),
     Obj("ExternalDataSource", "СтараяБаза", "Старая база", props="<DataLockControlMode>Automatic</DataLockControlMode>", kids="<Table>Клиенты</Table>",
-        extra={"Tables/Клиенты.xml": HEAD + f"<MetaDataObject {NS}>\n" + child("Table", "Клиенты", "eds", "<NameInDataSource>clients</NameInDataSource>") + "\n</MetaDataObject>\n"}),
+        extra={"Tables/Клиенты.xml": HEAD + f"<MetaDataObject {NS}>\n" + child("Table", "Клиенты", "eds", "<NameInDataSource>clients</NameInDataSource>", info=generated("Table", "СтараяБаза.Клиенты", lead="ExternalDataSourceTable")) + "\n</MetaDataObject>\n"}),
     Obj("Bot", "Помощник", "Помощник", modules={"Ext/Module.bsl": ""}, props="<Predefined>true</Predefined>"),
     Obj("IntegrationService", "Шина", "Шина", modules={"Ext/Module.bsl": ""}, props="<ExternalIntegrationServiceAddress>http://example.org/bus</ExternalIntegrationServiceAddress>",
-        kids=child("IntegrationServiceChannel", "Входящие", "is", "<ExternalIntegrationServiceChannelName>in</ExternalIntegrationServiceChannelName><MessageDirection>Receive</MessageDirection>")),
+        kids=child("IntegrationServiceChannel", "Входящие", "is", "<ExternalIntegrationServiceChannelName>in</ExternalIntegrationServiceChannelName><MessageDirection>Receive</MessageDirection>", info=generated("IntegrationServiceChannel", "Шина.Входящие"))),
     Obj("Language", "Русский", "Русский", props="<LanguageCode>ru</LanguageCode>"),
 ]
 BY_NAME = {(o.kind, o.name): o for o in OBJECTS}
@@ -556,20 +587,23 @@ SCHEMA_XML = HEAD + '''<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-co
 '''
 
 
-def object_xml(o: Obj) -> str:
+def object_xml(o: Obj, scope: str = "") -> str:
+    """The dump of an object. `scope` tells the types of an extension's object from the types of the object it extends."""
     seed = f"{o.kind}.{o.name}."
     kids = ""
     for tag, rows in (("Resource", o.res), ("Attribute", o.attrs), ("Dimension", o.dims)):
         kids += "".join(child(tag, n, seed, typ(t), syn=s) for n, s, t in rows)
     kids += "".join(child("EnumValue", n, seed, syn=s) for n, s in o.values)
     for tab, rows in o.tabs:
-        kids += child("TabularSection", tab, seed, "<ToolTip/>", "".join(child("Attribute", n, seed + tab, typ(t), syn=s) for n, s, t in rows))
+        kids += child("TabularSection", tab, seed, "<ToolTip/>", "".join(child("Attribute", n, seed + tab, typ(t), syn=s) for n, s, t in rows),
+                      info=generated("TabularSection", f"{o.name}.{tab}", scope, o.kind))
     kids += o.kids
     kids += "".join(f"<Form>{n}</Form>" for n in o.forms if n) + "".join(f"<Template>{n}</Template>" for n in o.templates)
     kids += "".join(child("Command", n, seed, "<Group>FormNavigationPanelGoTo</Group>") for n in o.commands)
     types = typ(o.types) if o.types else ""
     props = "".join(f"<{k}>{v}</{k}>" for k, v in DEFAULTS.get(o.kind, {}).items() if f"<{k}>" not in o.props)
-    return (HEAD + f'<MetaDataObject {NS}>\n<{o.kind} uuid="{uuid(seed)}"><Properties><Name>{o.name}</Name>{loc("Synonym", o.syn)}<Comment/>{types}{o.props}{props}</Properties>'
+    node = f"<xr:ThisNode>{uuid(scope + seed + 'ThisNode')}</xr:ThisNode>" if o.kind == "ExchangePlan" else ""
+    return (HEAD + f'<MetaDataObject {NS}>\n<{o.kind} uuid="{uuid(seed)}">{generated(o.kind, o.name, scope, more=node)}<Properties><Name>{o.name}</Name>{loc("Synonym", o.syn)}<Comment/>{types}{o.props}{props}</Properties>'
             + (f"<ChildObjects>{kids}</ChildObjects>" if kids or o.kind in ("Catalog", "Document") else "") + f"</{o.kind}>\n</MetaDataObject>\n")
 
 
@@ -577,8 +611,8 @@ def module_text(path: str, text: str) -> str:
     return text or plain(path)
 
 
-def object_files(o: Obj) -> dict[str, str | bytes]:
-    out = {o.path + ".xml": object_xml(o)}
+def object_files(o: Obj, scope: str = "") -> dict[str, str | bytes]:
+    out = {o.path + ".xml": object_xml(o, scope)}
     for rel, text in o.modules.items():
         out[f"{o.path}/{rel}"] = module_text(f"{o.path}/{rel}", text)
     for name, xml in o.forms.items():
@@ -606,10 +640,17 @@ def subsystem_files(tree: list[tuple], base: str = "Subsystems") -> dict[str, st
     return out
 
 
+# The classes of what a configuration holds besides its objects: Designer dumps an id of each.
+CONTAINED = ("9cd510cd-abfc-11d4-9434-004095e12fc7", "9fcd25a0-4822-11d4-9414-008048da11f9", "e3687481-0a87-462c-a166-9f34594f9bba",
+             "9de14907-ec23-4a07-96f0-85521cb6b53b", "51f2d5d8-ea4d-4064-8892-82951750031e", "e68182ea-4237-4383-967f-90c1e3370bc7",
+             "fb282519-d103-4dd3-bc12-cb271d631dfc")
+
+
 def configuration_xml(objects: list[Obj], subsystems: list[tuple], conf: dict[str, str] = CONFIG, more: str = "") -> str:
+    held = "".join(f"<xr:ContainedObject><xr:ClassId>{c}</xr:ClassId><xr:ObjectId>{uuid(conf['name'] + c)}</xr:ObjectId></xr:ContainedObject>" for c in CONTAINED)
     kids = "".join(f"<Subsystem>{s[0]}</Subsystem>" for s in subsystems) + "".join(f"<{o.kind}>{o.name}</{o.kind}>" for o in objects)
     vendor = conf["vendor"].replace("&", "&amp;")
-    return (HEAD + f'<MetaDataObject {NS}>\n<Configuration uuid="{uuid(conf["name"])}"><InternalInfo/><Properties><Name>{conf["name"]}</Name>{loc("Synonym", conf["syn"])}<Comment/>{more}'
+    return (HEAD + f'<MetaDataObject {NS}>\n<Configuration uuid="{uuid(conf["name"])}"><InternalInfo>{held}</InternalInfo><Properties><Name>{conf["name"]}</Name>{loc("Synonym", conf["syn"])}<Comment/>{more}'
             f'<ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode><DefaultRunMode>ManagedApplication</DefaultRunMode><ScriptVariant>Russian</ScriptVariant><DataLockControlMode>Managed</DataLockControlMode><ModalityUseMode>DontUse</ModalityUseMode><CompatibilityMode>Version8_5_1</CompatibilityMode>'
             f'<Vendor>{vendor}</Vendor><Version>{conf["version"]}</Version></Properties><ChildObjects>{kids}</ChildObjects></Configuration>\n</MetaDataObject>\n')
 
@@ -645,11 +686,12 @@ def extension_files(prefix: str = "") -> dict[str, str]:
     mod = Obj("CommonModule", "ОбщегоНазначения", props=base("CommonModule", "ОбщегоНазначения"), modules={"Ext/Module.bsl": M_EXT})
     doc = Obj("Document", "ЗаказПокупателя", "Заказ клиента", props=base("Document", "ЗаказПокупателя"), attrs=[("др_Поле", "Поле доработки", STR)], forms={"др_Форма": FORM_EXT})
     out = {"Configuration.xml": configuration_xml([mod, doc], [], EXT_CONF, EXT_MORE)}
+    scope = EXT_CONF["name"] + "."
     for o in (mod, doc):
-        out |= object_files(o)
+        out |= object_files(o, scope)
     own = common_module("др_Цены", "Функция др_Скидка(Сумма) Экспорт\n\tМаркерСвоегоМодуля = 1;\n\tВозврат ОбщегоНазначения.ОкруглитьСумму(Сумма);\nКонецФункции\n")
     out["Configuration.xml"] = configuration_xml([mod, own, doc], [], EXT_CONF, EXT_MORE)
-    out |= object_files(own)
+    out |= object_files(own, scope)
     return {prefix + k: v for k, v in out.items()}
 
 
