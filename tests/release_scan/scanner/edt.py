@@ -126,10 +126,8 @@ def healthy(port: int, limit: float) -> bool:
 class Edt:
     """An EDT started in `box`: workspace box/ws, fixture and Allowed root box/files, its own home folder box/home."""
 
-    port = PORT
-
-    def __init__(self, home: Path, box: Path, java: Path | None = None, only_initialize: bool = False):
-        self.box, self.ws, self.files, self.log = box, box / "ws", box / "files", box / "edt.log"
+    def __init__(self, home: Path, box: Path, java: Path | None = None, only_initialize: bool = False, port: int = PORT):
+        self.box, self.ws, self.files, self.log, self.port = box, box / "ws", box / "files", box / "edt.log", port
         prefs = self.ws / ".metadata/.plugins/org.eclipse.core.runtime/.settings"
         for folder in (prefs, self.files, box / "home"):
             folder.mkdir(parents=True, exist_ok=True)

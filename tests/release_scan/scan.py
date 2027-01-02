@@ -196,8 +196,8 @@ class Side:
 
 
 class Scan:
-    def __init__(self, args: argparse.Namespace, limits: Limits, clock: object):
-        self.args, self.limits, self.clock = args, limits, clock
+    def __init__(self, args: argparse.Namespace, limits: Limits, clock: object, place: collect.Place = collect.Place()):
+        self.args, self.limits, self.clock, self.place = args, limits, clock, place
         self.end = clock() + limits.budget  # type: ignore[operator]
         self.java = args.java.resolve() if args.java else None
         self.cache = args.cache.resolve()
@@ -234,11 +234,11 @@ class Scan:
             side.home = release.with_plugin(self.edt, site, self.cache / f"run-{side.name}", self.java, time.monotonic() + left, self.limits)
         self.attempts += 1
         began = self.clock()  # type: ignore[operator]
-        seen = None if side.warm else collect.warm_up(side.home, self.java, self.planned, self.limits, left)
+        seen = None if side.warm else collect.warm_up(side.home, self.java, self.planned, self.limits, left, self.place)
         if seen is None:
             side.warm = True
             evidence = self.args.evidence / f"{self.attempts}-{side.name}" if self.args.evidence else None
-            seen = collect.attempt(side.home, self.java, self.args.probes, self.planned, self.limits, left, anchor, evidence)  # type: ignore[arg-type]
+            seen = collect.attempt(side.home, self.java, self.args.probes, self.planned, self.limits, left, anchor, evidence, self.place)  # type: ignore[arg-type]
         took = self.clock() - began  # type: ignore[operator]
         self.longest = max(self.longest, took)
         print(f"Attempt {self.attempts}, {side.name}: {seen.status}{' ' + seen.word if seen.word else ''}, {took:.0f} s", flush=True)
@@ -282,7 +282,7 @@ class Scan:
         self.planned = catalogue.load(self.args.probes)
         try:
             self.edt = self.args.edt.resolve() if self.args.edt else release.base(self.args.edt_version, self.java, self.cache, time.monotonic() + self.left(), self.limits)
-            self.wanted = collect.identity(self.edt, self.java, self.args.probes)
+            self.wanted = collect.identity(self.edt, self.java, self.args.probes, self.place)
             recorded = self.record() if self.args.record else self.compare()
         except release.Unavailable as unavailable:
             self.rows["not_checked"].append({"code": str(unavailable)})
@@ -403,14 +403,15 @@ class Parser(argparse.ArgumentParser):
         self.exit(4, f"{self.prog}: error: {message}\n")
 
 
-def main(argv: list | None = None, limits: Limits = Limits(), *, clock: object = time.monotonic) -> int:
+def main(argv: list | None = None, limits: Limits = Limits(), *, clock: object = time.monotonic, place: collect.Place = collect.Place()) -> int:
     """Runs a scan and returns its exit code: 0 clean or recorded, 1 problems, 3 incomplete, 4 the scanner failed.
 
-    `limits` are the waits of the run; `clock` tells the time the budget is counted in."""
+    `limits` are the waits of the run; `clock` tells the time the budget is counted in; `place` is the folder and the
+    port of its attempts, which only a test gives."""
     args = parsed(argv)
     if args.budget is not None:
         limits = dataclasses.replace(limits, budget=args.budget)
-    scan = Scan(args, limits, clock)
+    scan = Scan(args, limits, clock, place)
     try:
         result = scan.run()
     except Exception as error:  # noqa: BLE001 - see failure()

@@ -92,23 +92,19 @@ class ABaselineIsRefused(unittest.TestCase):
                     self.assertTrue(taken)
 
     def test_what_makes_an_observation(self):
-        before = tempfile.tempdir
         with tempfile.TemporaryDirectory() as folder:
             probes, other = Path(folder) / "probes.json", Path(folder) / "other.json"
             probes.write_text(json.dumps({"probes": PROBES}), encoding="utf-8")
             other.write_text(json.dumps({"probes": PROBES[:2]}), encoding="utf-8")
-            try:
-                made = collect.identity(FAKE, None, probes)
-                self.assertEqual(collect.IDENTITY, tuple(made))
-                self.assertEqual(("28.0.0", "bundled"), (made["edt"], made["java"]))
-                self.assertTrue(all(isinstance(value, str) and value for value in made.values()))
-                self.assertEqual(made, collect.identity(FAKE, None, probes))
-                self.assertEqual(["scanner"], [name for name, value in collect.identity(FAKE, None, other).items() if value != made[name]], "another catalogue asks other questions")
-                tempfile.tempdir = folder
-                self.assertEqual(["machine"], [name for name, value in collect.identity(FAKE, None, probes).items() if value != made[name]], "another folder of the attempts shows in the answers")
-            finally:
-                tempfile.tempdir = before
-            self.assertNotIn(folder, json.dumps(made))
+            made = collect.identity(FAKE, None, probes)
+            self.assertEqual(collect.IDENTITY, tuple(made))
+            self.assertEqual(("28.0.0", "bundled"), (made["edt"], made["java"]))
+            self.assertTrue(all(isinstance(value, str) and value for value in made.values()))
+            self.assertEqual(made, collect.identity(FAKE, None, probes))
+            self.assertEqual(["scanner"], [name for name, value in collect.identity(FAKE, None, other).items() if value != made[name]], "another catalogue asks other questions")
+            elsewhere = collect.identity(FAKE, None, probes, collect.Place(Path(folder) / "box"))
+            self.assertEqual(["machine"], [name for name, value in elsewhere.items() if value != made[name]], "another folder of the attempts shows in the answers")
+            self.assertNotIn(folder, json.dumps(elsewhere))
 
 
 @needs_launcher

@@ -4,7 +4,7 @@ own, and what that process left as one observation.
 The folder, the port and the profile of tools are the same in every attempt of every scan, so an answer that names one
 of them does not differ between two builds for that reason. Attempts therefore come strictly one after another: the
 folder is made anew for each, and a folder or a port that another process holds stops the scan. Nothing is removed
-that this process did not make, and no free port is looked for.
+that this process did not make, and no free port is looked for. Only a test gives a scan another folder and port.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from scanner import fixture
 from scanner.canon import digest
-from scanner.edt import Edt, NoLauncher, NoServer, build_of, bundles_of, java_of, listening, stop_tree
+from scanner.edt import PORT, Edt, NoLauncher, NoServer, build_of, bundles_of, java_of, listening, stop_tree
 from scanner.limits import Limits
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,39 +57,48 @@ class Attempt:
     observation: object = None
 
 
-def box() -> Path:
-    """The folder of every attempt."""
-    return Path(tempfile.gettempdir()).resolve() / BOX
+@dataclass(frozen=True)
+class Place:
+    """Where every attempt of a scan runs: the folder each of them makes anew, and the port. A scan has the ones of
+    the code, on every machine. A test gives a scan its own, so that two runs of the tests on one machine do not take
+    the folder and the port from each other."""
+
+    folder: object = None  # None: BOX in the folder for temporary files of the machine
+    port: int = PORT
+
+    @property
+    def box(self) -> Path:
+        return Path(tempfile.gettempdir()).resolve() / BOX if self.folder is None else Path(self.folder).resolve()  # type: ignore[arg-type]
 
 
-def free(limits: Limits, left: float) -> bool:
+def free(limits: Limits, left: float, place: Place = Place()) -> bool:
     """Waits, no longer than the limit, until nothing listens on the port and nothing stands in the place of the
     folder. A folder this process left there is removed; anything else, a link included, is not touched."""
-    place, end = box(), time.monotonic() + min(limits.free, left)
+    box, end = place.box, time.monotonic() + min(limits.free, left)
     while True:
-        busy = listening()  # while something answers there, the folder may be in use
-        if not busy and place in _OURS:
-            leave(place)
-        if not busy and not os.path.lexists(place):
+        busy = listening(place.port)  # while something answers there, the folder may be in use
+        if not busy and box in _OURS:
+            leave(box)
+        if not busy and not os.path.lexists(box):
             return True
         if time.monotonic() > end:
             return False
         time.sleep(min(limits.pause, 1))
 
 
-def take() -> Path:
+def take(place: Place = Place()) -> Path:
     """Makes the folder of an attempt; FileExistsError when something stands in its place."""
-    place = box()
-    os.mkdir(place, 0o700)
-    _OURS.add(place)
-    return place
+    box = place.box
+    os.mkdir(box, 0o700)
+    _OURS.add(box)
+    return box
 
 
-def leave(place: Path) -> None:
-    if not os.path.islink(place):
-        shutil.rmtree(place, ignore_errors=True)
-    if not os.path.lexists(place):
-        _OURS.discard(place)
+def leave(box: Path) -> None:
+    if not os.path.islink(box):
+        shutil.rmtree(box, ignore_errors=True)
+    if not os.path.lexists(box):
+        _OURS.discard(box)
 
 
 def scanner_id(probes: Path) -> str:
@@ -104,10 +113,10 @@ def scanner_id(probes: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def identity(home: Path, java: Path | None, probes: Path) -> dict:
+def identity(home: Path, java: Path | None, probes: Path, place: Place = Place()) -> dict:
     """Everything but the build that shapes an answer. Two observations are compared only when each field is the same."""
     return {"scanner": scanner_id(probes), "edt": build_of(home), "bundles": bundles_of(home), "java": java_of(java),
-            "machine": digest([platform.system(), platform.machine(), str(box())]),
+            "machine": digest([platform.system(), platform.machine(), str(place.box), place.port]),
             "image": digest([os.environ.get("ImageOS", ""), os.environ.get("ImageVersion", "")])}
 
 
@@ -169,49 +178,50 @@ def whole(seen: dict, planned: list) -> bool:
     return any(made["outcome"] == "answer" for made in probes.values())
 
 
-def warm_up(home: Path, java: Path | None, planned: list, limits: Limits, left: float) -> Attempt | None:
+def warm_up(home: Path, java: Path | None, planned: list, limits: Limits, left: float, place: Place = Place()) -> Attempt | None:
     """Lets a freshly installed EDT resolve its bundles before its first attempt; None when it did.
 
     The start that resolves them fills the registry of extensions in another order than the later ones, and the first
     attempt would differ from the rest. What was resolved is kept only for a start with the same command and
     environment, so this is the start of an attempt with one option more, in the same folder."""
-    if not free(limits, left):
+    if not free(limits, left, place):
         return Attempt("stopped", "workspace-busy")
     try:
-        place = take()
+        box = take(place)
     except FileExistsError:
         return Attempt("stopped", "workspace-busy")
     edt, code, waited = None, None, max(0.0, min(limits.start, left))
     try:
-        edt = Edt(home, place, java, only_initialize=True)
+        edt = Edt(home, box, java, only_initialize=True, port=place.port)
         code = edt.proc.wait(waited)
     except (NoLauncher, subprocess.TimeoutExpired):
         pass
     finally:
         if edt:
             edt.stop()
-        leave(place)
+        leave(box)
     if code == 0:
         return None
     return Attempt("stopped", "time-budget") if code is None and waited < limits.start else Attempt("failed", "server-not-started", unanswered=len(planned))
 
 
-def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: Limits, left: float, anchor: dict | None = None, evidence: Path | None = None) -> Attempt:
+def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: Limits, left: float, anchor: dict | None = None, evidence: Path | None = None,
+            place: Place = Place()) -> Attempt:
     """One attempt: EDT on a new workspace with a new copy of the fixture, and one process that observes it.
 
     `left` is what the budget of the run still allows, `anchor` the tools of the build this one is compared with.
     `evidence` is a folder for what the attempt wrote, for the person at this machine: nothing of it is filtered."""
     end = time.monotonic() + left
-    if not free(limits, left):
+    if not free(limits, left, place):
         return Attempt("stopped", "workspace-busy")
     try:
-        place = take()
+        box = take(place)
     except FileExistsError:
         return Attempt("stopped", "workspace-busy")
     edt = None
     try:
         try:
-            edt = Edt(home, place, java)
+            edt = Edt(home, box, java, port=place.port)
             edt.wait(max(0.0, min(limits.start, end - time.monotonic())), limits.pause)
         except (NoLauncher, NoServer):
             return Attempt("stopped", "time-budget") if time.monotonic() > end else Attempt("failed", "server-not-started", unanswered=len(planned))
@@ -223,9 +233,9 @@ def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: 
         if evidence:
             evidence.mkdir(parents=True, exist_ok=True)
             for name in ("edt.log", "worker.log", "observed.jsonl"):
-                if (place / name).is_file():
-                    shutil.copy(place / name, evidence / name)
-        leave(place)
+                if (box / name).is_file():
+                    shutil.copy(box / name, evidence / name)
+        leave(box)
 
 
 def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, anchor: dict | None) -> Attempt:

@@ -2,8 +2,9 @@
 
 A build is a scenario of the fake launcher: what its server lists and answers, start by start. The code of the scan
 runs as it is: it installs the build into a copy of the fake EDT, starts that copy in the folder and on the port of
-every attempt, and observes it with a process of its own. A test gives limits of a second and a clock of its own, and
-reads the result the scan wrote and the journal the fake launcher kept.
+its attempts, and observes it with a process of its own. A test gives limits of a second and a clock of its own, and
+reads the result the scan wrote and the journal the fake launcher kept. The folder and the port are the stand's own:
+two runs of the tests on one machine do not take them from each other.
 
 The launcher is a script, so these tests run where a script can be started as a program: on Linux and macOS.
 """
@@ -16,6 +17,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,30 +100,31 @@ class Run:
 
 
 class Stand:
-    """A folder of its own for everything a scan touches: the builds, the cache, the results, and the folder of the
-    attempts, which the scan makes in the folder for temporary files."""
+    """A folder of its own for everything a scan touches: the builds, the cache, the results and the folder of the
+    attempts; and a port of its own for them."""
 
     def __enter__(self) -> "Stand":
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name).resolve()
-        self.before = (tempfile.tempdir, os.environ.get("DISPLAY"))
+        self.before = os.environ.get("DISPLAY")
         (self.root / "tmp").mkdir()
-        tempfile.tempdir = str(self.root / "tmp")
+        with socket.socket() as asked:  # a port nothing listens on: the scan is given it and looks for no other
+            asked.bind(("127.0.0.1", 0))
+            self.place = collect.Place(self.root / "tmp" / collect.BOX, asked.getsockname()[1])
         os.environ.setdefault("DISPLAY", ":0")  # the fake launcher shows nothing: no virtual display is started for it
         self.runs = 0
         (self.root / "probes.json").write_text(json.dumps({"probes": PROBES}), encoding="utf-8")
         return self
 
     def __exit__(self, *exc: object) -> None:
-        tempfile.tempdir = self.before[0]
-        if self.before[1] is None:
+        if self.before is None:
             os.environ.pop("DISPLAY", None)
         collect._OURS.clear()
         self.folder.cleanup()
 
     @property
     def box(self) -> Path:
-        return self.root / "tmp" / collect.BOX
+        return self.place.box
 
     def site(self, name: str, scenario: dict) -> Path:
         """The p2 folder of a build."""
@@ -151,7 +154,7 @@ class Stand:
             shutil.rmtree(cache / f"run-{side}", ignore_errors=True)
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            code = scan.main(argv, limits, **({} if clock is None else {"clock": clock}))
+            code = scan.main(argv, limits, place=self.place, **({} if clock is None else {"clock": clock}))
         return Run(code, out, cache, said.getvalue())
 
     def recorded(self, build: dict, revision: str = "b0") -> Path:

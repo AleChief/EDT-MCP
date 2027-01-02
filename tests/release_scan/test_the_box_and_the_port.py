@@ -1,13 +1,19 @@
-"""The folder and the port of an attempt: the same in every attempt, never shared and never looked for elsewhere."""
+"""The folder and the port of an attempt: the same in every attempt, never shared and never looked for elsewhere.
+A scan has the ones of the code; a stand of the tests gives it its own, so that two runs of the tests on one machine
+do not take them from each other."""
 
 import dataclasses
+import inspect
 import os
 import socket
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
-from scanner.edt import PORT
-from stand import LIMITS, Stand, build, needs_launcher
+import scan
+from scanner import collect
+from stand import FAKE, LIMITS, Stand, build, needs_launcher
 
 BUSY = ["not_checked: workspace-busy"]
 SOON = dataclasses.replace(LIMITS, free=0.3)  # a test of a place that stays taken waits this long
@@ -17,10 +23,10 @@ class Holder:
     """Something that listens on the port of the attempts, as the EDT of an attempt before would. It lets go once it
     was asked `lets_go_after` times whether it is there; never, when that is None."""
 
-    def __init__(self, lets_go_after: object = None):
+    def __init__(self, port: int, lets_go_after: object = None):
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind(("127.0.0.1", PORT))
+        self.listener.bind(("127.0.0.1", port))
         self.listener.listen(8)
         self.asked, self.left = 0, lets_go_after
         threading.Thread(target=self.serve, daemon=True).start()
@@ -38,6 +44,27 @@ class Holder:
         self.listener.close()
 
 
+class ThePlaceOfAScan(unittest.TestCase):
+    def test_a_scan_has_the_folder_and_the_port_of_the_code(self):
+        place = collect.Place()
+        self.assertEqual((Path(tempfile.gettempdir()).resolve() / "release-scan-box", 18765), (place.box, place.port))
+        self.assertEqual(place, inspect.signature(scan.main).parameters["place"].default, "a scan that is given none")
+        self.assertEqual(place, inspect.signature(collect.attempt).parameters["place"].default)
+
+    def test_a_stand_of_the_tests_has_its_own(self):
+        with Stand() as one, Stand() as other:
+            self.assertNotEqual(one.place.box, other.place.box)
+            self.assertNotEqual(one.place.port, other.place.port)
+            for stand in (one, other):
+                self.assertNotEqual(collect.Place().port, stand.place.port)
+                self.assertIn(stand.root, stand.place.box.parents, "in the folder of the stand, not in the folder for temporary files")
+                self.assertEqual(stand.box, stand.place.box)
+            made = [collect.identity(FAKE, None, stand.root / "probes.json", stand.place) for stand in (one, other)]
+            self.assertEqual(["machine"], [name for name in collect.IDENTITY if made[0][name] != made[1][name]], "an answer may name the folder or the port")
+            port = collect.identity(FAKE, None, one.root / "probes.json", collect.Place(one.place.box, other.place.port))
+            self.assertEqual(["machine"], [name for name in collect.IDENTITY if port[name] != made[0][name]], "the port alone")
+
+
 @needs_launcher
 class TheBoxAndThePort(unittest.TestCase):
     def test_the_box_and_the_port(self):
@@ -50,7 +77,7 @@ class TheBoxAndThePort(unittest.TestCase):
             self.assertEqual("not of this scan", (stand.box / "theirs.txt").read_text(encoding="utf-8"), "and nothing of the folder was removed")
             self.assertFalse((stand.root / "kept.json").exists())
         with self.subTest("the port is taken for longer than the scan waits"), Stand() as stand:
-            holder = Holder()
+            holder = Holder(stand.place.port)
             try:
                 run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
             finally:
@@ -72,7 +99,7 @@ class TheBoxAndThePort(unittest.TestCase):
 
     def test_every_attempt_has_the_same_folder_and_port(self):
         with Stand() as stand:
-            holder = Holder(lets_go_after=2)  # what held the port lets go of it while the scan waits: the scan goes on
+            holder = Holder(stand.place.port, lets_go_after=2)  # what held the port lets go of it while the scan waits: the scan goes on
             try:
                 run = stand.scan(build(), build())
             finally:
@@ -81,7 +108,7 @@ class TheBoxAndThePort(unittest.TestCase):
             self.assertEqual(2, holder.asked)
             starts = run.journal("base", "start") + run.journal("head", "start")
             self.assertEqual(2, len(starts))
-            self.assertEqual({(str(stand.box / "ws"), str(PORT))}, {(start["data"], start["port"]) for start in starts})
+            self.assertEqual({(str(stand.box / "ws"), str(stand.place.port))}, {(start["data"], start["port"]) for start in starts})
             warmed = run.journal("base", "initialize-only") + run.journal("head", "initialize-only")
             self.assertEqual({str(stand.box / "ws")}, {start["data"] for start in warmed}, "the start that warms EDT up is in the same folder")
             self.assertFalse(os.path.lexists(stand.box), "the folder of the last attempt is gone")

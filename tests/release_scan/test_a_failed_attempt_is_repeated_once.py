@@ -9,7 +9,7 @@ from scanner import catalogue, collect
 from stand import LIMITS, PROBES, Stand, answer, build, needs_launcher
 from test_confirmation import seen
 
-SHORT = dataclasses.replace(LIMITS, call=1)  # how long a call that never answers is waited for
+SHORT = dataclasses.replace(LIMITS, call=4)  # how long a call that never answers is waited for: long enough for every other call of a slow machine
 HANGS, DROPS, DIES = ({"calls": {"beta": {"does": does}}} for does in ("hang", "drop", "die"))
 NO_START = {"start": "die"}
 REFUSES = {**answer(text="No such module"), "result": {**answer(text="No such module")["result"], "isError": True}}
