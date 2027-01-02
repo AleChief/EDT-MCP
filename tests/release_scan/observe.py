@@ -11,7 +11,7 @@ knows what was asked last when it has to stop this process:
     call    a call is about to be sent: the probe, or the step, and the tool
     probe   the record of the answer to a probe; `unready` for an answer that is no observation, `unchecked` for
             one the harness cannot check against its schema
-    files   the record of $files: whether the probes wrote into the workspace
+    files   the record of $files: whether the probes wrote into the two projects of the fixture or its folder of files
     log     the record of $log: the errors the plugin logged
     stop    the attempt cannot go on, and why
     end     the last line of an attempt that went to its end

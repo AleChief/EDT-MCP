@@ -23,12 +23,21 @@ def permissions(block: str, indent: str) -> object:
     return dict(re.findall(r"^\s+([\w-]+):\s*([\w-]+)", found[1], re.MULTILINE)) if found else None
 
 
+def stated(block: str, indent: str) -> object:
+    """permissions(), and an error when the block states permissions in a way it cannot read: taking that for none
+    would put the permissions of the workflow in place of those of the job."""
+    held = permissions(block, indent)
+    if held is None and re.search(rf"^{indent}permissions:", block, re.MULTILINE):
+        raise ValueError(f"permissions stated in a form this check does not read: {block.strip()[:80]!r}")
+    return held
+
+
 def granted(source: str) -> list:
     """What each job of a workflow that calls the gate may do. A job that states its permissions has those alone:
     what the workflow states is for the jobs that state none."""
     jobs = re.split(r"(?m)^  (?=[\w-]+:[ \t]*(?:#.*)?$)", source.split("\njobs:\n", 1)[1])
     calling = [body for body in jobs if f"uses: ./.github/workflows/{GATE}" in body]
-    return [next((held for held in (permissions(body, "    "), permissions(source, "")) if held is not None), {}) for body in calling]
+    return [next((held for held in (stated(body, "    "), stated(source.split("\njobs:\n", 1)[0], "")) if held is not None), {}) for body in calling]
 
 
 def level(held: object, scope: str) -> int:
@@ -87,6 +96,13 @@ class ReleaseScanCallersTest(unittest.TestCase):
             with self.subTest(name):
                 held = granted(CALLER % (workflow, job))
                 self.assertEqual([expected], [(level(one, "actions"), level(one, "contents")) for one in held])
+
+    def test_permissions_this_check_cannot_read_are_not_taken_for_none(self):
+        for name, job in (("a mapping on one line", "    permissions: {contents: read}\n"),
+                          ("scopes indented by four", "    permissions:\n        contents: read\n"),
+                          ("an empty line first", "    permissions:\n\n      contents: read\n")):
+            with self.subTest(name), self.assertRaises(ValueError):
+                granted(CALLER % (BOTH, job))
 
     def test_the_scan_runs_where_one_caller_asks_for_it(self):
         gate = (WORKFLOWS / GATE).read_text(encoding="utf-8")

@@ -37,6 +37,7 @@ class Fixture(unittest.TestCase):
 
         with unittest.mock.patch.object(Path, "write_text", write_text), unittest.mock.patch.object(Path, "write_bytes", write_bytes):
             runpy.run_path(fixture.__file__, run_name="__main__")  # python scanner/fixture.py
+        written = {Path(path).resolve(): data for path, data in written.items()}  # the tests may be reached through a link
         self.assertEqual({LISTED: fixture.manifest().encode("utf-8")}, written, "the same bytes on every system: no line end is rewritten")
 
     def test_two_runs_of_the_generator_write_the_same_bytes(self):
