@@ -33,7 +33,9 @@ jobs:
   scan:
     name: Scan
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # The steps with a limit of their own take 145 minutes at most (the tests 15, the master build 20, the scan 110):
+    # the job is stopped after them, so that the steps that show the result still run.
+    timeout-minutes: 160
     steps:
       # Every step has continue-on-error, as in the scan job of e2e-tests.yml: the result tells what went wrong.
       - name: Checkout
@@ -46,9 +48,11 @@ jobs:
         continue-on-error: true
         run: python3 tests/release_scan/ci.py begin --out "$RESULT" --run "$RUN"
 
+      # Tests that hang are stopped, which is a failure of them too: the result says `scanner-tests-failed`.
       - name: Scanner tests
         id: tests
         continue-on-error: true
+        timeout-minutes: 15
         run: python3 -m unittest discover -s tests/release_scan -p "test_*.py"
 
       # The run may be started from any branch: the scanner is that branch's, the build called master is master's.

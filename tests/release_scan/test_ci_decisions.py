@@ -151,6 +151,8 @@ class CiDecisions(unittest.TestCase):
                 limited = {step: int(re.search(r"(?m)^        timeout-minutes: (\d+)$", step)[1]) for step in found if "timeout-minutes" in step}  # type: ignore[index]
                 whole = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", job(name))[1])  # type: ignore[index]
                 self.assertLess(budget[0] / 60 + 5, limited[scanning], "the scan ends by itself, with a result, before its step is stopped")
+                testing = next(step for step in found if "id: tests" in step)
+                self.assertEqual(15, limited.get(testing), "tests of the scanner that hang are stopped, and that is a failure of them: the result says so")
                 self.assertLessEqual(sum(limited.values()) + 10, whole, "the step is stopped before the job is: the steps after it still run")
         self.assertIn("--budget 4200", job(GATE), "a pull request gets the budget the limits are made for")
 

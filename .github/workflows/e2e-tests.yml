@@ -813,7 +813,9 @@ jobs:
     if: inputs.scan
     continue-on-error: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # The steps with a limit of their own take 115 minutes at most (the tests 15, the master build 20, the scan 80):
+    # the job is stopped after them, so that the steps that show the result still run.
+    timeout-minutes: 130
     permissions:
       contents: read
       actions: read # what the master run kept: its scan and its plugin build
@@ -868,9 +870,11 @@ jobs:
         run: python3 tests/release_scan/ci.py begin --out "$RESULT" --run "$RUN" --head-name "$HEAD_SHA" --base-name "$PUSHED_SHA" --built "$BUILT_SHA"
 
       # A scanner that fails its own tests makes this scan incomplete (ci.py finish), it does not stop a pull request.
+      # Tests that hang are stopped, which is a failure of them too.
       - name: Scanner tests
         id: tests
         continue-on-error: true
+        timeout-minutes: 15
         run: python3 -m unittest discover -s tests/release_scan -p "test_*.py"
 
       - name: Set up the JDK EDT ${{ inputs.edt }} runs on
