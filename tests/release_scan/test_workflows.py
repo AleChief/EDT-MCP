@@ -87,7 +87,10 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("--evidence", job(name), "what the attempts wrote stays on the machine: it is not filtered")
                 self.assertNotIn("secrets.", job(name))
 
-    def test_the_token_is_in_no_step_that_runs_code_of_the_pull_request(self):
+    def test_the_rights_of_a_job_and_the_one_step_that_holds_its_token(self):
+        self.assertRegex(job(GATE), r"(?m)^    permissions:\n      contents: read\n      actions: read.*\n(?!      )")
+        self.assertRegex(text(MANUAL), r"(?m)^permissions:\n  contents: read\n(?!  )")
+        self.assertNotIn("permissions:", job(MANUAL), "the manual run takes no more than the workflow gives")
         self.assertNotIn("github.token", text(MANUAL))
         self.assertNotIn("GH_TOKEN", text(MANUAL))
         held = [step for step in steps(GATE) if "github.token" in step or "GH_TOKEN" in step]
@@ -102,11 +105,6 @@ class Workflows(unittest.TestCase):
             for step in steps(name):
                 if "actions/checkout" in step:
                     self.assertIn("persist-credentials: false", step)
-
-    def test_the_rights_of_the_jobs(self):
-        self.assertRegex(job(GATE), r"(?m)^    permissions:\n      contents: read\n      actions: read.*\n(?!      )")
-        self.assertRegex(text(MANUAL), r"(?m)^permissions:\n  contents: read\n(?!  )")
-        self.assertNotIn("permissions:", job(MANUAL), "the manual run takes no more than the workflow gives")
 
     def test_the_commands_of_the_workflows_are_commands_of_the_scan(self):
         """An option a workflow gives is one the command takes: a wrong one would end every run as `incomplete`."""
