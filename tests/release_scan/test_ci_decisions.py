@@ -128,11 +128,13 @@ class CiDecisions(unittest.TestCase):
         with self.subTest("what a warning says: the result and the number of rows in each list that has any"):
             self.left(FILE)
             self.assertIn(WARNING + "problems (broken 2, lost_fields 1, contract_changes 1, not_checked 1): see result.yaml", self.ci("finish")[1])
-        with self.subTest("an attempt that was repeated: a line of the summary, no warning, the result as it was"):
-            self.left(result("clean", not_assessed=[RETRIED, {**RETRIED, "side": "base"}]))
+        with self.subTest("an attempt that was repeated: a line of the summary for each, no warning, the result as it was"):
+            twice = [{**RETRIED, "side": "base", "tool": "get_event_log", "id": f"get_event_log.{name}"} for name in ("limit", "severity")]
+            self.left(result("clean", not_assessed=[RETRIED, *twice]))
             code, said, summary, text = self.ci("finish")
             self.assertEqual((0, "Release scan: clean\n"), (code, said))
-            self.assertEqual(["- An attempt of `base` failed once (`no-answer` at `get_project_errors.objects`) and was repeated.",
+            self.assertEqual(["- An attempt of `base` failed once (`no-answer` at `get_event_log.limit`) and was repeated.",
+                              "- An attempt of `base` failed once (`no-answer` at `get_event_log.severity`) and was repeated.",
                               "- An attempt of `head` failed once (`no-answer` at `get_project_errors.objects`) and was repeated."],
                              [line.split(" This is not")[0] for line in summary.splitlines() if line.startswith("- ")])
         with self.subTest("a run that is named by what is no name of a run"), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

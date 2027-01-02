@@ -59,6 +59,7 @@ KEYS = {
 SCAN = ("base", "head", "result", "built", "run", "baseline", "attempts")
 MERGED = ("not_checked", "not_assessed")
 SAME = ("code", "side", "reason", "part", "tool")  # the rows that are the same in these are one row of the file
+ALONE = ("retried",)  # a row with this code is an attempt, not a probe: it is never merged with another
 LEFT_OUT = {"not_checked": ("signature",)}  # an error of the log that was not confirmed is counted, not told apart
 REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}")  # a commit, a version, the number of a run
 DIGEST = re.compile(r"[0-9a-f]{16}")
@@ -112,7 +113,8 @@ def text(document: dict, known: Known = Known()) -> str:
 
     The keys of a row come in the order of KEYS. The rows under not_checked and not_assessed are merged: one for a
     code, a side, a reason, a part and a tool, with the id of the first of its probes in the catalogue and, when they
-    are several, their number under `count`. Every list is in the order of the canonical forms of its rows.
+    are several, their number under `count`. A row `retried` stays as it is: each is one attempt that failed and was
+    repeated. Every list is in the order of the canonical forms of its rows.
     Unprintable for a word, a key or a value that is in no list."""
     if set(document) != {"scan", *LISTS, "coverage"}:
         raise Unprintable("a result holds its scan, its lists and its coverage")
@@ -282,10 +284,11 @@ def _pointer(steps: object) -> str:
 
 def _merged(rows: list, known: Known) -> list:
     """One row for the rows that say the same of several probes: it has the first of them in the catalogue, and their
-    number when they are more than one. A row that counts probes itself keeps its count."""
+    number when they are more than one. A row that counts probes itself keeps its count. A row of ALONE is a group
+    of its own."""
     groups: dict = {}
-    for row in rows:
-        groups.setdefault(tuple(row.get(key) for key in SAME), []).append(row)
+    for number, row in enumerate(rows):
+        groups.setdefault((number,) if row.get("code") in ALONE else tuple(row.get(key) for key in SAME), []).append(row)
     merged = []
     for same in groups.values():
         first = min(same, key=lambda row: known.position(row.get("id")))

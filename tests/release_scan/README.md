@@ -132,7 +132,8 @@ How to read the file:
 Rows under `not_checked` and `not_assessed` are merged: one row stands for all probes of one tool with the same code,
 side, reason and part. It carries the `id` of the first of them in the catalogue and, when they are several, their
 number as `count`. In a `value-changed` row `count` is the number of places where the value differs; in a `not-reached`
-row it is the number of probes the last attempt left without an answer.
+row it is the number of probes the last attempt left without an answer. A `retried` row is never merged: each is one
+attempt that failed once and was repeated, and the step summary has a line for each.
 
 The file holds words of a closed list, probe ids and tool names of the catalogue, names of tools and properties from
 `tools/list` that have the form of a name, numbers, digests and the commits or versions the run was given, and
