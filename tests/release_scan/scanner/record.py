@@ -190,6 +190,9 @@ def _array(items: list, place: tuple, asked: Probe) -> dict:
     `rows` has [key, content] for every item, in the order of the answer. In the mode `identity` the content is the
     node of the item, or its digest when another item has the same key; in the other modes it is None. `whole` is the
     digest of all the items, and `order` the word the probe says about their order, or None.
+
+    Under a name of wording the strings among the scalars are wording as well: they make no rows, and `prose` is the
+    digest of them in their order.
     """
     each = (*place, EACH)
     masked = [_masked(item, each, asked) for item in items]
@@ -203,6 +206,9 @@ def _array(items: list, place: tuple, asked: Probe) -> dict:
         return {**node, "mode": "identity", "rows": [[key, content] for key, content in zip(keys, contents)]}
     mode = "prose" if _worded(place, asked) and all(isinstance(item, str) for item in items) else \
         "whole" if any(isinstance(item, (dict, list)) for item in items) else "scalars"
+    if mode == "scalars" and _worded(place, asked) and any(isinstance(item, str) for item in items):
+        said = digest([item for item in masked if isinstance(item, str)])
+        return {**node, "mode": mode, "rows": [[mark, None] for mark, item in zip(marks, items) if not isinstance(item, str)], "prose": said}
     return {**node, "mode": mode, "rows": [[mark, None] for mark in marks]}
 
 
@@ -239,7 +245,7 @@ def _left(node: object, part: str) -> object:
         return node["whole"] if (node["mode"] == "prose") == (part == "prose") else None
     if "rows" not in node:
         return node.get("prose") if part == "prose" else None
-    found: dict = {}
+    found: dict = {"said": node["prose"]} if part == "prose" and "prose" in node else {}
     if part == "rest" and node["order"] is None:
         found["order"] = [key for key, _ in node["rows"]]
     for key, content in node["rows"]:
