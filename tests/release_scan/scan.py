@@ -132,9 +132,12 @@ def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen, s
 
 def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
     """The same for a place on which the build failed twice in the same way: its two failures are the same by what
-    they are, and the base is the same as itself when its call there ended the same way."""
+    they are, and the base is the same as itself when its call there ended the same way. A second observation of the
+    base without a record of that probe says nothing of how its call ends."""
     if again.observation is None:
         return {"code": "not-confirmed", "side": "base", "reason": again.reason}
+    if collect.unrecorded(again.observation, place):
+        return {"code": "not-confirmed", "side": "base", "reason": collect.unrecorded(again.observation, place)}
     return {"code": "unstable-on-base"} if outcome(base, place) != outcome(again.observation, place) else None
 
 

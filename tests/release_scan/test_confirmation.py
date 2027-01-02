@@ -30,6 +30,11 @@ def seen(alpha: object = 1, beta: object = "a name", gamma: object = "all", list
     return collect.observation(listed or tools(), probes, [], record.files("a" * 16, "b" * 16 if wrote else "a" * 16), record.log(list(logged)))
 
 
+def without(made: dict, place: str, why: str = "unready") -> dict:
+    """An observation that has no record of a probe: the server was not ready for it, or its answer could not be checked."""
+    return {**made, "probes": {name: kept for name, kept in made["probes"].items() if name != place}, why: [place]}
+
+
 def second(made: object) -> scan.Seen:
     return NONE if made is None else scan.Seen(made)
 
@@ -72,6 +77,11 @@ FAILURES = [
     ("the base answers there with other data", TWICE, seen(), seen(beta="another name"), ["broken: outcome-changed answer no-answer beta beta.named"]),
     ("the base ends there otherwise the second time", TWICE, seen(), seen(beta=refusal("No")), ["not_checked: unstable-on-base beta beta.named"]),
     ("the base has no second observation", TWICE, seen(), None, ["not_checked: not-confirmed base no-answer beta beta.named"]),
+    ("the server of the base was not ready there the second time", TWICE, seen(), without(seen(), "beta.named"),
+     ["not_checked: not-confirmed base server-not-ready beta beta.named"]),
+    ("the answer of the base could not be checked there the second time", TWICE, seen(), without(seen(), "beta.named", "unchecked"),
+     ["not_checked: not-confirmed base schema-not-supported beta beta.named"]),
+    ("the server of the base was not ready there the first time", TWICE, without(seen(), "beta.named"), seen(), []),
     ("the base was refused there both times", TWICE, seen(beta=refusal("No")), seen(beta=refusal("No")), ["broken: outcome-changed refusal no-answer beta beta.named"]),
     ("the base was not asked there", TWICE, seen(beta=None), seen(beta=None), []),
     ("the build did not start twice", (failed("server-not-started"),) * 2, seen(), seen(), ["broken: outcome-changed started server-not-started $start $start"]),
@@ -121,8 +131,7 @@ class Confirmation(unittest.TestCase):
                 self.assertEqual({("$log", "$log")}, {(row["tool"], row["id"]) for _, row in told})
 
     def test_a_second_observation_in_which_the_server_was_not_ready(self):
-        early = seen(1)
-        early = collect.observation(early["tools"], {name: made for name, made in early["probes"].items() if name != "alpha.count"}, ["alpha.count"], early["files"], early["log"])
+        early = without(seen(1), "alpha.count")
         self.assertEqual(["not_checked: not-confirmed base server-not-ready alpha alpha.count"], told(BASE, HEAD, scan.Seen(early), scan.Seen(seen(2))))
         self.assertEqual(["not_checked: not-confirmed head server-not-ready alpha alpha.count"], told(BASE, HEAD, scan.Seen(seen(1)), scan.Seen(early)))
         rows, coverage = scan.differences(early, HEAD, PLANNED)
@@ -130,8 +139,7 @@ class Confirmation(unittest.TestCase):
         self.assertEqual([], scan.candidates(rows))
 
     def test_an_observation_with_an_answer_that_could_not_be_checked(self):
-        odd = seen(1)
-        odd = collect.observation(odd["tools"], {name: made for name, made in odd["probes"].items() if name != "alpha.count"}, [], odd["files"], odd["log"], ["alpha.count"])
+        odd = without(seen(1), "alpha.count", "unchecked")
         for side, base, head in (("base", odd, HEAD), ("head", BASE, odd), ("base", odd, odd)):
             with self.subTest(side):
                 rows, coverage = scan.differences(base, head, PLANNED)
