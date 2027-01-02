@@ -206,12 +206,13 @@ def warm_up(home: Path, java: Path | None, planned: list, limits: Limits, left: 
 
 
 def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: Limits, left: float, anchor: dict | None = None, evidence: Path | None = None,
-            place: Place = Place()) -> Attempt:
+            place: Place = Place(), clock: object = time.monotonic) -> Attempt:
     """One attempt: EDT on a new workspace with a new copy of the fixture, and one process that observes it.
 
     `left` is what the budget of the run still allows, `anchor` the tools of the build this one is compared with.
-    `evidence` is a folder for what the attempt wrote, for the person at this machine: nothing of it is filtered."""
-    end = time.monotonic() + left
+    `evidence` is a folder for what the attempt wrote, for the person at this machine: nothing of it is filtered.
+    `clock` tells the time the attempt is cut short by; only a test gives another than the one of the machine."""
+    end = clock() + left  # type: ignore[operator]
     if not free(limits, left, place):
         return Attempt("stopped", "workspace-busy")
     try:
@@ -222,11 +223,12 @@ def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: 
     try:
         try:
             edt = Edt(home, box, java, port=place.port)
-            edt.wait(max(0.0, min(limits.start, end - time.monotonic())), limits.pause)
+            edt.wait(max(0.0, min(limits.start, end - clock())), limits.pause)  # type: ignore[operator]
         except (NoLauncher, NoServer):
-            return Attempt("stopped", "time-budget") if time.monotonic() > end else Attempt("failed", "server-not-started", unanswered=len(planned))
+            # The budget ended while the server was waited for: whether this build starts is not known.
+            return Attempt("stopped", "time-budget") if clock() >= end else Attempt("failed", "server-not-started", unanswered=len(planned))  # type: ignore[operator]
         fixture.write(edt.files)
-        return observed(edt, probes, planned, limits, end, anchor)
+        return observed(edt, probes, planned, limits, end, anchor, clock)
     finally:
         if edt:
             edt.stop()
@@ -238,7 +240,7 @@ def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: 
         leave(box)
 
 
-def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, anchor: dict | None) -> Attempt:
+def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, anchor: dict | None, clock: object = time.monotonic) -> Attempt:
     """What the observing process wrote about this EDT, read as one attempt."""
     lines = edt.box / "observed.jsonl"
     lines.touch()
@@ -252,24 +254,25 @@ def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, 
     with open(edt.box / "worker.log", "wb") as log:  # never printed: a traceback may quote an answer
         worker = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=os.name != "nt")
     try:
-        why = watch(worker, lines, end, limits)
+        why = watch(worker, lines, end, limits, clock)
     finally:
         if worker.poll() is None:
             stop_tree(worker)
     return read(lines.read_text(encoding="utf-8"), why, planned)
 
 
-def watch(worker: subprocess.Popen, lines: Path, end: float, limits: Limits) -> str:
+def watch(worker: subprocess.Popen, lines: Path, end: float, limits: Limits, clock: object = time.monotonic) -> str:
     """Waits for the observing process. The word that says why it has to be stopped, or an empty one when it ended by
-    itself: it wrote nothing for longer than a call, its repeats and the job it became may take, or the budget is out."""
-    size, moved = -1, time.monotonic()
+    itself: it wrote nothing for longer than a call, its repeats and the job it became may take, or the budget is out.
+    `end` is a time of `clock`."""
+    size, moved = -1, clock()  # type: ignore[operator]
     while True:
         try:
             worker.wait(min(0.5, max(limits.pause, 0.01)))
             return "" if worker.returncode == 0 else "scanner-failed"
         except subprocess.TimeoutExpired:
             pass
-        now = time.monotonic()
+        now = clock()  # type: ignore[operator]
         if lines.stat().st_size != size:
             size, moved = lines.stat().st_size, now
         if now > end:
