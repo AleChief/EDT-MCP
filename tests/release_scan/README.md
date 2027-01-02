@@ -153,6 +153,8 @@ installed into a copy of EDT, never into the given folder. EDT runs on a workspa
 
 To add a call, add a line to `probes.json`: an `id`, the `tool` and its `args`, and no expected answer. `form` and
 `varies` name what EDT itself answers differently from run to run; `Reader.read` in `scanner/answer.py` explains them.
+`unordered_text` and `unread.ignored`, each with its reason, are read by the report of the pilot alone
+(`pilot_report.py`); the scan does not see them.
 Scan one build against itself before committing: the result must be `clean`.
 
 A change to the scanner, the harness or the fixture makes kept observations unusable, and the baseline build is

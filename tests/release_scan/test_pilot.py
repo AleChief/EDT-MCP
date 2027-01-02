@@ -64,6 +64,35 @@ class Worker(Case):
         seen = self.attempt([ONE, late, TWO], "--reverse")
         self.assertEqual((seen["status"], seen["unready"]), ("complete", ["late"]))
 
+    def test_an_answer_given_before_the_workspace_was_ready_is_asked_for_once_more(self) -> None:
+        late, early = ONE | {"id": "late", "args": {"q": "2"}}, "**Scan incomplete:** search-scope project(s) still not ready: DemoExt (building)."
+        # (what happens, the answers to the probe in turn, readings in which the extension still builds after the first;
+        #  reasked, unready, not_checked, the text that is kept, how often the probe is asked, readings between two askings)
+        for name, answers, building, want in [
+            ("no answer says so", ["clean"], 0, ([], [], None, "clean", 1, 0)),
+            ("the second answer is clean", [early, "clean"], 0, (["late"], [], None, "clean", 2, 1)),
+            ("the extension is ready at the second reading only", [early, "clean"], 1, (["late"], [], None, "clean", 2, 2)),
+            ("the second answer says the same", [early, early + " Again.", "never asked for"], 0, (["late"], ["late"], "server-not-ready", early + " Again.", 2, 1)),
+        ]:
+            with self.subTest(name):
+                left, builds = list(answers), []
+
+                def answer(args: dict) -> dict:
+                    if args["q"] == "1":
+                        return said("**Answer:** ask")
+                    builds.extend(["building"] * building if len(left) == len(answers) else [])
+                    return said(left.pop(0))
+                self.server.calls.clear()
+                self.server.answers = {"ask": answer, "list_projects": lambda args: said("{}", structuredContent={"projects": [
+                    {"name": "Demo", "state": "ready"}, {"name": "DemoExt", "state": builds.pop() if builds else "ready"}]})}
+                seen = self.attempt([ONE, late], "--keep-texts")
+                kept, calls = seen["probes"]["late"], [c[0] if c[0] != "ask" else c[1]["q"] for c in self.server.calls]
+                first = calls.index("2")
+                between = calls[first + 1:calls.index("2", first + 1)] if calls.count("2") > 1 else []
+                self.assertEqual((seen["status"], list(seen["probes"])), ("complete", ["one", "late"]), seen)
+                self.assertEqual((seen["reasked"], seen["unready"], kept.get("not_checked"), kept["text"], calls.count("2"), between), (*want[:5], ["list_projects"] * want[5]))
+                self.assertEqual(kept["rest"], pilot_observe.mark(said(want[3])), "the digests are those of the answer that is kept")
+
     def test_the_answers_themselves_are_kept_on_request_only(self) -> None:
         long = ONE | {"id": "long", "args": {"q": "2"}}
         self.server.answers["ask"] = lambda args: said(json.dumps(ROWS, indent=1), structuredContent=ROWS) if args["q"] == "1" else said("x" * (pilot_observe.KEEP + 5))

@@ -7,7 +7,11 @@ folder and the port are the same in every attempt, and what still differs from a
 is there to find. One thing is put in order: the keys the server's generic summary of a structure lists. Beside the
 digest of the remainder and of the structure stands one that does not see the order of lines and of items, so that
 a difference of order alone can be told. With --keep-texts the answers themselves are written down too, each value
-up to KEEP characters. After the probes the worker names the answers in which the server itself says it was not ready.
+up to KEEP characters.
+
+An answer in which the server itself says the workspace was not ready is no observation. The worker waits until both
+projects read ready and asks the probe once more; the second answer is the one kept, and "reasked" names the probe.
+When that answer says the same, the probe is not_checked: server-not-ready in this attempt, and "unready" names it.
 """
 
 from __future__ import annotations
@@ -189,7 +193,8 @@ class Pilot(Observer):
     def __init__(self, args: argparse.Namespace):
         super().__init__(args)
         self.reverse, self.texts, self.doing, self.since, self.waits = args.reverse, args.keep_texts, "", 0.0, []
-        self.unready: list[str] = []  # the probes whose answer says the workspace was not ready
+        self.reasked: list[str] = []  # the probes whose first answer says the workspace was not ready
+        self.unready: list[str] = []  # those of them whose second answer says so too
 
     def phase(self, name: str) -> None:
         """Says which step of the attempt begins, and how long the one before it took."""
@@ -220,16 +225,30 @@ class Pilot(Observer):
     def written(self) -> object:
         return mark(files(self.projects()))
 
-    def seen(self, probe: dict) -> dict:
+    def once(self, probe: dict) -> tuple[dict, bool]:
+        """(what is kept of one answer to the probe, whether the server says in it that the workspace was not ready)"""
         began = time.monotonic()
         outcome, result = self.ask(probe["tool"], probe["args"])
         seconds = round(time.monotonic() - began, 3)
-        if result is not None and UNREADY.search(json.dumps(result.raw, ensure_ascii=False)):  # type: ignore[attr-defined]
-            self.unready.append(probe["id"])
+        early = result is not None and bool(UNREADY.search(json.dumps(result.raw, ensure_ascii=False)))  # type: ignore[attr-defined]
         try:
-            return {"outcome": outcome, "seconds": seconds, **facts(result, self.texts)}
+            return {"outcome": outcome, "seconds": seconds, **facts(result, self.texts)}, early
         except ValueError:  # NaN or Infinity: not JSON
-            return {"outcome": "malformed", "seconds": seconds, **facts(None)}
+            return {"outcome": "malformed", "seconds": seconds, **facts(None)}, early
+
+    def seen(self, probe: dict) -> dict:
+        """What is kept of the probe: its answer, or the second one when the first came before the workspace was ready."""
+        kept, early = self.once(probe)
+        if early:
+            self.reasked.append(probe["id"])
+            self.tell("wait", id=probe["id"], tool=probe["tool"])  # a line before and after the wait: a worker that writes nothing is stopped
+            harness.wait_for_named_projects_ready([DEMO, EXTENSION], READY)
+            self.tell("call", id=probe["id"], tool=probe["tool"])
+            kept, early = self.once(probe)
+            if early:
+                self.unready.append(probe["id"])
+                kept["not_checked"] = "server-not-ready"
+        return kept
 
     def run(self) -> None:
         harness._post = strict(harness._post)
@@ -265,6 +284,7 @@ class Pilot(Observer):
                 raise Stop("no-answer" if kept["outcome"] == "no-answer" else "no-connection")
         self.phase("end")
         self.tell("unready", probes=self.unready)
+        self.tell("reasked", probes=self.reasked)
         after = files(self.projects())
         self.tell("files", before=mark(before), after=mark(after), wrote=sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p)))
         self.tell("log", signatures=sorted(digest(m) for m in ratchet._collect_our_errors(str(self.ws), None)[0]))

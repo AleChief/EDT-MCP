@@ -286,7 +286,7 @@ class Boundary(Case):
         probes = json.loads((collect.ROOT / "probes.json").read_text(encoding="utf-8"))
         self.assertEqual([p["id"] for p in probes if not observe.askable(p, listed)], [])
         self.assertEqual(len({p["id"] for p in probes}), len(probes))
-        self.assertLessEqual({k for p in probes for k in p}, {"id", "tool", "args", "form", "varies"})
+        self.assertLessEqual({k for p in probes for k in p}, {"id", "tool", "args", "form", "varies", "unordered_text", "unread"})
 
     def test_nothing_is_imported_into_a_server_that_does_not_own_the_workspace(self) -> None:
         self.server.log = self.box / "elsewhere.log"

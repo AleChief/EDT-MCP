@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reads the records of the pilot (pilot.py) and tells whether the seven criteria of its first step hold.
 
-  python pilot_report.py DIR [--attempts 60] [--diff PROBE[,PROBE...] | --diff-all]
+  python pilot_report.py DIR [--attempts 60] [--probes FILE] [--diff PROBE[,PROBE...] | --diff-all]
 
 DIR holds the extracted artifacts of the jobs, in any layout: every pilot-*.jsonl below it is one job. Nothing is
 downloaded and nothing is started. Only complete attempts are compared; a failed one counts for criterion 1 alone.
@@ -10,6 +10,10 @@ The exit code is 0 when every criterion passes, else 1.
 Below the criteria the report says, and no criterion counts it: in how many attempts an answer said the workspace
 was not ready, and, for every probe that differs, whether its set digests are the same, which means that only the
 order of its lines or items differs. Records made before the pilot wrote these down are read as they are.
+
+Two fields of the catalogue (--probes, probes.json beside this file) excuse a difference, each with a reason: under
+"unordered_text" a probe is compared by its set digests, under "unread": {"ignored": ...} its text is not compared.
+An answer the pilot marked not_checked, because the server said twice that it was not ready, is compared with nothing.
 
 Records made with pilot.py --keep-texts hold the answers themselves. The report then says, for every probe whose
 text or structure differs, what kind of difference it is, and --diff shows the two most frequent values of a probe
@@ -59,6 +63,8 @@ NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 PARTS = {"text": "rest", "structure": "data"}  # a kept value and the digest of the whole it was cut from
 WIDE, SHOWN = 200, 60  # characters of a line before it is split or cut; lines of one diff
 NAMES = {1: "attempts", 2: "outcome", 3: "order", 4: "fingerprints", 5: "effects", 6: "time", 7: "margins"}
+HERE = Path(__file__).resolve().parent
+EXCUSES = ("unordered_text", "unread.ignored")  # the fields of the catalogue that excuse a difference; each is its reason
 
 
 def load(folder: Path) -> list[dict]:
@@ -83,6 +89,43 @@ def load(folder: Path) -> list[dict]:
         job["attempts"].sort(key=lambda a: a["n"])
         jobs.append(job)
     return jobs
+
+
+def excused(path: Path) -> dict[str, dict[str, str]]:
+    """{id: {field of EXCUSES: its reason}} of the probes of the catalogue that carry one. A field without a reason,
+    or an "unread" that is anything but {"ignored": reason}, is refused."""
+    found: dict[str, dict[str, str]] = {}
+    for probe in json.loads(path.read_text(encoding="utf-8")):
+        given = {"unordered_text": probe["unordered_text"]} if "unordered_text" in probe else {}
+        if "unread" in probe:
+            unread = probe["unread"]
+            given["unread.ignored"] = unread["ignored"] if isinstance(unread, dict) and set(unread) == {"ignored"} else None
+        for field, reason in given.items():
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"{probe['id']}: {field} must be a reason in words")
+        if given:
+            found[probe["id"]] = given
+    return found
+
+
+def excuse(jobs: list[dict], given: dict[str, dict[str, str]]) -> str:
+    """Takes out of the answers what the catalogue excuses, and says how much that was. Under "unordered_text" the
+    remainder and the structure of an answer become their set digests; one recorded without them stays as it is.
+    Under "unread.ignored" the remainder is the same in every answer."""
+    was: dict[str, set] = {}
+    for job in jobs:
+        for a in job["attempts"]:
+            for name, probe in a["probes"].items():
+                fields = given.get(name, {})
+                if fields and a["status"] == "complete" and not probe.get("not_checked"):
+                    was.setdefault(name, set()).add((probe.get("data"), probe.get("rest")))
+                if "unordered_text" in fields:
+                    probe.update({part: probe[part + "_set"] for part in ("rest", "data") if probe.get(part + "_set") is not None})
+                if "unread.ignored" in fields and probe.get("rest") is not None:
+                    probe["rest"] = "ignored"
+    return "Excused by the catalogue, each with a reason: " + "; ".join(
+        f"{field} {sum(field in given[name] for name in was)} probes, {sum(field in given[name] and len(values) > 1 for name, values in was.items())} of them would differ without it"
+        for field in EXCUSES)
 
 
 def fill_leaves(jobs: list[dict]) -> None:
@@ -134,9 +177,11 @@ def order(answers: list[dict], part: str) -> tuple[bool, str]:
     return sets == 1, f"{part} order-only: one set digest for {len(values)} values" if sets == 1 else f"{part} not order-only: {sets} set digests for {len(values)} values"
 
 
-def study(jobs: list[dict], expected: int = 60) -> dict:
-    """{"criteria": {number: (passed, numbers)}, "lines": what the report says below the criteria}."""
+def study(jobs: list[dict], expected: int = 60, given: dict[str, dict[str, str]] | None = None) -> dict:
+    """{"criteria": {number: (passed, numbers)}, "lines": what the report says below the criteria}. `given` is what
+    the catalogue excuses, as excused() reads it."""
     fill_leaves(jobs)
+    pardon = excuse(jobs, given or {})
     every = [a for job in jobs for a in job["attempts"]]
     complete, failed, stopped = ([a for a in every if a["status"] == s] for s in ("complete", "failed", "stopped"))
     made, measured = len(complete) + len(failed), len(complete) >= 2
@@ -144,7 +189,8 @@ def study(jobs: list[dict], expected: int = 60) -> dict:
     seen: dict[str, list[tuple[dict, dict]]] = {}
     for a in complete:
         for name, probe in a["probes"].items():
-            seen.setdefault(name, []).append((a, probe))
+            if not probe.get("not_checked"):  # the server was not ready for it twice: no observation of this attempt
+                seen.setdefault(name, []).append((a, probe))
     catalogue = max([job["job"].get("probes", 0) for job in jobs] + [len(seen)])
     criteria: dict[int, tuple[bool, str]] = {}
     lines = [f"Pilot step 1: {len(jobs)} jobs, {len(every)} attempts: {len(complete)} complete, {len(failed)} failed, {len(stopped)} stopped ({expected} expected)"]
@@ -202,6 +248,7 @@ def study(jobs: list[dict], expected: int = 60) -> dict:
     lines.append(f"Failures ({len(failed)}): " + ("; ".join(f"{kind} at {at} x{n}" for (kind, at), n in sorted(kinds.items())) or "none"))
     halts = Counter(s["code"] for job in jobs for s in job["stops"])  # pilot.py writes one whenever a job ends early
     lines.append(f"Stops of the pilot ({sum(halts.values())}): " + ("; ".join(f"{code} x{n}" for code, n in sorted(halts.items())) or "none"))
+    lines.append(pardon)
     differ = sorted(name for name, rows in seen.items() if len({(p["outcome"], p.get("data"), p.get("rest")) for _, p in rows}) > 1)
     lines.append(f"Probes that differ between attempts ({len(differ)} of {len(seen)}), with the number of distinct values:")
     for name in differ:
@@ -223,6 +270,13 @@ def study(jobs: list[dict], expected: int = 60) -> dict:
                  if checked else "Answers in which the server says the workspace was not ready (unready): not recorded in these records")
     lines += [f"  {name}: in {n} of {len(checked)}" + (" - in every attempt: the answer quotes the words, or the fixture is never ready" if n == len(checked) > 1 else "")
               for name, n in sorted(unready.items())]
+    asked = [a for a in complete if "reasked" in a]
+    again = Counter(name for a in asked for name in set(a["reasked"]))
+    still = Counter(name for a in complete for name, p in a["probes"].items() if p.get("not_checked"))
+    lines.append(f"Probes asked once more after such an answer (reasked): in {sum(bool(a['reasked']) for a in asked)} of {len(asked)} complete attempts, {len(again)} probes; "
+                 f"not ready the second time either (not_checked, compared with nothing): in {sum(any(p.get('not_checked') for p in a['probes'].values()) for a in complete)} attempts, "
+                 f"{len(still)} probes" if asked else "Probes asked once more after such an answer (reasked): not recorded in these records")
+    lines += [f"  {name}: asked once more in {again[name]}, not ready either in {still[name]}" for name in sorted(again.keys() | still.keys())]
     gone = sorted(set(two) | set(ordered) | {name for name in seen if states[name][0] not in KEPT})
     lines.append(f"Probes that leave the catalogue or need a look ({len(gone)}): " + (", ".join(gone) or "none"))
     if ordered:
@@ -273,7 +327,8 @@ def compare(jobs: list[dict], wanted: list[str] | None) -> list[str]:
         for a in job["attempts"]:
             if a["status"] == "complete":
                 for name, probe in a["probes"].items():
-                    seen.setdefault(name, []).append(probe)
+                    if not probe.get("not_checked"):
+                        seen.setdefault(name, []).append(probe)
     if not any(part in probe for answers in seen.values() for probe in answers for part in PARTS):
         return ["No answer is kept in these records: --diff needs a pilot run with --keep-texts"] if wanted is not None else []
     found: dict[str, list[str]] = {}
@@ -283,9 +338,10 @@ def compare(jobs: list[dict], wanted: list[str] | None) -> list[str]:
             digests = len({probe.get(whole) for probe in answers})
             cut = max((probe.get("cut", {}).get(part, 0) for probe in answers), default=0)
             note = f", cut from up to {cut} characters" if cut else ""
+            if digests == 1:
+                continue  # the same, or what differs in the kept values is excused by the catalogue
             if len(values) < 2:
-                if digests > 1:
-                    found.setdefault(name, []).append(f"  {name} {part}: {digests} digests of one kept value{note}")
+                found.setdefault(name, []).append(f"  {name} {part}: {digests} digests of one kept value{note}")
                 continue
             (first, n), (second, m) = values.most_common(2)
             found.setdefault(name, []).append(f"  {name} {part}: {len(values)} values, {differs_by([rows(v, part) for v in values])}{note}")
@@ -306,13 +362,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path, help="the extracted artifacts of the pilot jobs")
     ap.add_argument("--attempts", type=int, default=60, help="how many attempts the pilot was asked for")
+    ap.add_argument("--probes", type=Path, default=HERE / "probes.json", help="the catalogue whose unordered_text and unread.ignored are applied")
     ap.add_argument("--diff", metavar="PROBE[,PROBE...]", help="show how the kept values of these probes differ")
     ap.add_argument("--diff-all", action="store_true", help="show it for every probe whose kept values differ")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a written file may have a name the console cannot show
+    try:
+        given = excused(args.probes)
+    except ValueError as e:
+        ap.error(f"the catalogue is refused: {e}")
     jobs = load(args.folder)
-    found = study(jobs, args.attempts)
+    found = study(jobs, args.attempts, given)
     found["lines"] += compare(jobs, [] if args.diff_all else [name for name in args.diff.split(",") if name] if args.diff else None)
     print(found["lines"][0])
     for number, (passed, numbers) in sorted(found["criteria"].items()):

@@ -97,6 +97,17 @@ def unready(jobs: list[dict], *places: tuple[int, int, list[str]], checked: tupl
         at(jobs, job, n)["unready"] += names
 
 
+def reasked(jobs: list[dict], *places: tuple[int, int, list[str]], still: tuple[str, ...] = (), **facts: object) -> None:
+    """The pilot asked the probes at `places` once more; the answers of those in `still` said the same and got `facts`."""
+    for job in jobs:
+        for a in job["attempts"]:
+            a.update(unready=[], reasked=[])
+    for job, n, names in places:
+        at(jobs, job, n).update(reasked=names, unready=[name for name in names if name in still])
+        for name in names:
+            at(jobs, job, n)["probes"][name].update({"not_checked": "server-not-ready", **facts} if name in still else {})
+
+
 SWAPPED = {"/n": "i1", "/rows/0/name": "s3", "/rows/1/name": "s2"}
 # (what happened, the change to the passing pilot, the criteria that fail, what the report says)
 ROWS = [
@@ -136,6 +147,19 @@ ROWS = [
     ("records of which some were made without that check", lambda jobs: unready(jobs, (1, 3, ["s1"]), checked=(1,)), set(),
      ["in 1 of 10 complete attempts, 1 probes; 50 attempts were recorded without this check", "  s1: in 1 of 10\n"]),
     ("a failed attempt is not counted there either", lambda jobs: (unready(jobs, (1, 2, ["s1"])), fail(jobs, (1, 2))), set(), ["in 0 of 59 complete attempts, 0 probes"]),
+    ("records made before a probe was asked once more", unready, set(), ["asked once more after such an answer (reasked): not recorded in these records"]),
+    ("no probe was asked once more", reasked, set(), ["(reasked): in 0 of 60 complete attempts, 0 probes; not ready the second time either (not_checked, compared with nothing): in 0 attempts, 0 probes\n"]),
+    ("probes asked once more, and the second answer is an observation", lambda jobs: reasked(jobs, (2, 3, ["s1", "t1"]), (4, 4, ["s1"])), set(),
+     ["(reasked): in 2 of 60 complete attempts, 2 probes; not ready the second time either (not_checked, compared with nothing): in 0 attempts, 0 probes\n",
+      "  s1: asked once more in 2, not ready either in 0\n", "  t1: asked once more in 1, not ready either in 0\n", "Probes that differ between attempts (0 of 20)"]),
+    ("an answer that is not ready twice is compared with nothing", lambda jobs: reasked(jobs, (5, 1, ["t3", "s1", "s2"]), (2, 3, ["s2", "t0"]), still=("t3", "s1", "s2", "t0"),
+                                                                                     outcome="refused", rest="other", data="x", leaves={**LEAVES, "/n": "n0"}, seconds=500), set(),
+     ["(reasked): in 2 of 60 complete attempts, 4 probes; not ready the second time either (not_checked, compared with nothing): in 2 attempts, 4 probes\n", "  s2: asked once more in 2, not ready either in 2\n",
+      "0 probes of 20 end in more than one way", "0 probes answer otherwise when asked in reverse, 0 more", "comparable 10 of 10", "Probes that differ between attempts (0 of 20)", "probe 0.2 s of 90 s",
+      "was not ready (unready): in 2 of 60 complete attempts, 4 probes\n"]),
+    ("the same answers, had the second of them been ready", lambda jobs: reasked(jobs, (5, 1, ["t3", "s1", "s2"])) or [at(jobs, 5, 1)["probes"][name].update(
+        rest="other", **({"data": "x", "leaves": {**LEAVES, "/n": "n0"}} if name != "t3" else {})) for name in ("t3", "s1", "s2")], {3, 4},
+     ["3 probes answer otherwise when asked in reverse, 0 more", "comparable 8 of 10", "Probes that differ between attempts (3 of 20)", "in 1 of 60 complete attempts, 3 probes; not ready the second time either"]),
     ("a text that differs by the order of its lines alone", lambda jobs: (every(jobs, "t4", rest_set="q"), once(jobs, "t4", rest="x")), set(),
      ["Of them, 1 differ by the order of lines or items alone", "  t4: rest order-only: one set digest for 2 values"]),
     ("a structure that differs by the order of its items alone", lambda jobs: (every(jobs, "s1", data_set="q"), once(jobs, "s1", data="x", leaves=SWAPPED)), set(),
@@ -172,6 +196,45 @@ DIFFS = [
     ("another probe is asked for", "t4", "text", ("12 items", "13 items"), ["--diff", "t5,nothing"], ["  t4 text: 2 values, only numbers", "  t5: the same in every complete attempt", "  nothing: no such probe in the records"], ["-12 items"]),
     ("the records hold digests only", "t4", "text", None, ["--diff-all"], ["No answer is kept in these records: --diff needs a pilot run with --keep-texts"], ["How the kept answers differ"]),
     ("digests only and no diff asked for", "t4", "text", None, [], [], ["No answer is kept", "How the kept answers differ"]),
+]
+
+
+ORDER, TEXT_UNREAD = {"unordered_text": "EDT gives the rows in another order"}, {"unread": {"ignored": "a page of an unordered list"}}
+# (what happens, what the catalogue says of t4 and s1, the change, what the report says, what it does not say)
+EXCUSED = [
+    ("lines in another order", ORDER, lambda jobs: (every(jobs, "t4", rest_set="q"), each_time_another(jobs)),
+     ["Probes that differ between attempts (0 of 20)", "unordered_text 2 probes, 1 of them would differ without it; unread.ignored 0 probes, 0 of them"], ["t4:"]),
+    ("the same without the field", {}, lambda jobs: (every(jobs, "t4", rest_set="q"), each_time_another(jobs)),
+     ["Probes that differ between attempts (1 of 20)", "  t4: outcome 1, data 1, rest 60", "unordered_text 0 probes, 0 of them"], []),
+    ("a line more is no order", ORDER, lambda jobs: (every(jobs, "t4", rest_set="q"), once(jobs, "t4", rest="x", rest_set="z")), ["Probes that differ between attempts (1 of 20)", "  t4: outcome 1, data 1, rest 2 - only the text"], []),
+    ("items and the lines of a report inside a structure in another order", ORDER, lambda jobs: (every(jobs, "s1", data_set="q"), once(jobs, "s1", data="x", leaves=SWAPPED)),
+     ["Probes that differ between attempts (0 of 20)", "comparable 10 of 10", "unordered_text 2 probes, 1 of them would differ"], ["s1:"]),
+    ("an item more is no order", ORDER, lambda jobs: (every(jobs, "s1", data_set="q"), once(jobs, "s1", data="x", data_set="z", leaves={**LEAVES, "/rows/2/name": "s4"})),
+     ["Probes that differ between attempts (1 of 20)", "  s1: outcome 1, data 2, rest 1 - the places themselves differ"], []),
+    ("records without set digests", ORDER, lambda jobs: once(jobs, "t4", rest="x"), ["Probes that differ between attempts (1 of 20)", "  t4: outcome 1, data 1, rest 2"], []),
+    ("a text that is not read", TEXT_UNREAD, each_time_another, ["Probes that differ between attempts (0 of 20)", "unordered_text 0 probes, 0 of them would differ without it; unread.ignored 2 probes, 1 of them would differ without it"], ["t4:"]),
+    ("the structure beside such a text is read", TEXT_UNREAD, lambda jobs: once(jobs, "s1", rest="x", data="x", leaves={**LEAVES, "/n": "i9"}),
+     ["Probes that differ between attempts (1 of 20)", "  s1: outcome 1, data 2, rest 1 - values differ at the same places: volatile: /n"], []),
+    ("the outcome of such a probe is read", TEXT_UNREAD, lambda jobs: once(jobs, "t4", outcome="refused"), ["1 probes of 20 end in more than one way"], []),
+    ("the kept texts of such a probe are not set against each other", TEXT_UNREAD, lambda jobs: kept(jobs, "t4", "text", "12 items", "13 items"), ["How the kept answers differ (0 probes)"], ["t4"]),
+    ("nor the kept texts that differ by their order", ORDER, lambda jobs: kept(jobs, "t4", "text", "x\ny", "y\nx", rest_set="q"), ["How the kept answers differ (0 probes)"], ["t4"]),
+    ("the kept structure beside a text that is not read", TEXT_UNREAD, lambda jobs: kept(jobs, "s1", "structure", A, B, leaves=SWAPPED), ["How the kept answers differ (1 probes)", "  s1 structure: 2 values, only the order of lines"], []),
+]
+# (what is wrong or right, the entry of the catalogue, what the loader says: the fields it found, or None when it refuses)
+FIELDS = [
+    ("no field", {}, {}),
+    ("a reason", {"unordered_text": "EDT gives the rows in another order"}, {"unordered_text": "EDT gives the rows in another order"}),
+    ("a text that is not read, with a reason", {"unread": {"ignored": "issue #1726"}}, {"unread.ignored": "issue #1726"}),
+    ("both", {"unordered_text": "a", "unread": {"ignored": "b"}}, {"unordered_text": "a", "unread.ignored": "b"}),
+    ("an empty reason", {"unordered_text": ""}, None),
+    ("a reason of spaces", {"unordered_text": "  "}, None),
+    ("a flag in place of a reason", {"unordered_text": True}, None),
+    ("no reason at all", {"unordered_text": None}, None),
+    ("a text that is not read, without a reason", {"unread": {"ignored": ""}}, None),
+    ("a flag there", {"unread": {"ignored": True}}, None),
+    ("nothing said of the text", {"unread": {}}, None),
+    ("another word beside it", {"unread": {"ignored": "a reason", "prose": "x"}}, None),
+    ("a word in place of the object", {"unread": "ignored"}, None),
 ]
 
 
@@ -216,6 +279,42 @@ class Report(unittest.TestCase):
                 for words in silent:
                     self.assertNotIn(words, text)
                 self.assertEqual(sum(line[:1].isdigit() for line in text.splitlines()), 7, "no line of a diff reads as a criterion")
+
+    def test_what_the_catalogue_excuses(self) -> None:
+        for name, fields, change, says, silent in EXCUSED:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                catalogue = Path(folder) / "probes.json"
+                catalogue.write_text(json.dumps([{"id": probe, "tool": "t", "args": {}, **fields} for probe in ("t4", "s1")]), encoding="utf-8")
+                jobs = pilot()
+                change(jobs)
+                text = printed(jobs, "--probes", str(catalogue))[1]
+                for words in says:
+                    self.assertIn(words, text)
+                for words in silent:
+                    self.assertNotIn(words, text)
+                self.assertEqual(sum(line[:1].isdigit() for line in text.splitlines()), 7)
+
+    def test_a_field_of_the_catalogue_that_excuses_needs_a_reason(self) -> None:
+        for name, fields, want in FIELDS:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                catalogue = Path(folder) / "probes.json"
+                catalogue.write_text(json.dumps([{"id": "plain", "tool": "t", "args": {}}, {"id": "p", "tool": "t", "args": {}, "form": "page", "varies": ["x"], **fields}]), encoding="utf-8")
+                if want is None:
+                    with self.assertRaisesRegex(ValueError, r"^p: (unordered_text|unread\.ignored) must be a reason in words$"):
+                        pilot_report.excused(catalogue)
+                    with self.assertRaises(SystemExit) as refused, contextlib.redirect_stderr(io.StringIO()) as said:
+                        pilot_report.main([folder, "--probes", str(catalogue)])
+                    self.assertEqual((refused.exception.code, "the catalogue is refused: p: " in said.getvalue()), (2, True))
+                else:
+                    self.assertEqual(pilot_report.excused(catalogue), {"p": want} if want else {})
+
+    def test_what_the_catalogue_of_the_scan_excuses(self) -> None:
+        found = pilot_report.excused(pilot_report.HERE / "probes.json")
+        errors = "get_project_errors"
+        self.assertEqual({field: sorted(name for name, given in found.items() if field in given) for field in pilot_report.EXCUSES},
+                         {"unordered_text": ["extension/errors", errors, errors + ".modules", errors + ".objectFqns", errors + ".objects"],
+                          "unread.ignored": [errors + ".limit", errors + ".offset", errors + ".responseFormat"]})
+        self.assertEqual({given["unread.ignored"] for given in found.values() if "unread.ignored" in given}, {"a page of an unordered list, issue #1726"})
 
     def test_a_failed_criterion_says_what_follows(self) -> None:
         jobs = pilot()
