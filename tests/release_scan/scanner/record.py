@@ -130,7 +130,8 @@ def _heaped(value: object, asked: Probe) -> object:
     if not asked.unordered_text:
         return value
     if isinstance(value, str):
-        return "\n".join(sorted(value.split("\n")))
+        lines, ended = value.splitlines(), value.splitlines(keepends=True)  # whatever ends a line: a Windows server writes \r\n
+        return "\n".join(sorted(lines + [""] * bool(ended and ended[-1] != lines[-1])))  # after the last end of a line comes an empty line
     if isinstance(value, dict):
         return {key: _heaped(item, asked) for key, item in value.items()}
     return [_heaped(item, asked) for item in value] if isinstance(value, list) else value
