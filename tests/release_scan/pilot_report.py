@@ -7,6 +7,10 @@ DIR holds the extracted artifacts of the jobs, in any layout: every pilot-*.json
 downloaded and nothing is started. Only complete attempts are compared; a failed one counts for criterion 1 alone.
 The exit code is 0 when every criterion passes, else 1.
 
+Below the criteria the report says, and no criterion counts it: in how many attempts an answer said the workspace
+was not ready, and, for every probe that differs, whether its set digests are the same, which means that only the
+order of its lines or items differs. Records made before the pilot wrote these down are read as they are.
+
 Records made with pilot.py --keep-texts hold the answers themselves. The report then says, for every probe whose
 text or structure differs, what kind of difference it is, and --diff shows the two most frequent values of a probe
 against each other.
@@ -116,6 +120,20 @@ def state(answers: list[dict]) -> tuple[str, list[str]]:
     return ("order" if same_values else "values"), sorted({wild(p) for p in moving})
 
 
+def order(answers: list[dict], part: str) -> tuple[bool, str]:
+    """(whether the order alone differs, what the set digests say) of one part, rest or data, of the answers of a
+    probe; nothing is said of a part that does not differ."""
+    values = {p.get(part) for p in answers}
+    if len(values) == 1:
+        return False, ""
+    if None in values:
+        return False, f"{part} is there in some attempts only"
+    if any(p.get(part + "_set") is None for p in answers):
+        return False, f"{part} has no set digest in these records"
+    sets = len({p[part + "_set"] for p in answers})
+    return sets == 1, f"{part} order-only: one set digest for {len(values)} values" if sets == 1 else f"{part} not order-only: {sets} set digests for {len(values)} values"
+
+
 def study(jobs: list[dict], expected: int = 60) -> dict:
     """{"criteria": {number: (passed, numbers)}, "lines": what the report says below the criteria}."""
     fill_leaves(jobs)
@@ -191,6 +209,20 @@ def study(jobs: list[dict], expected: int = 60) -> dict:
         word, places = ("outcome", []) if name in two else states[name]
         lines.append(f"  {name}: outcome {len({p['outcome'] for p in answers})}, data {len({p.get('data') for p in answers})}, rest {len({p.get('rest') for p in answers})}"
                      f" - {WHAT.get(word, 'more than one outcome: the probe leaves')}" + (": " + ", ".join(places[:12]) + (" ..." if len(places) > 12 else "") if places else ""))
+    if any(key in p for rows in seen.values() for _, p in rows for key in ("rest_set", "data_set")):
+        told = {name: [found for found in (order([p for _, p in seen[name]], part) for part in ("rest", "data")) if found[1]] for name in differ}
+        alone = sum(bool(found) and all(only for only, _ in found) for found in told.values())
+        lines.append(f"Of them, {alone} differ by the order of lines or items alone, by the set digests; such a probe is a candidate for a comparison that ignores the order:")
+        lines += [f"  {name}: " + ("; ".join(said for _, said in found) or "the outcome alone differs") for name, found in told.items()]
+    else:
+        lines.append("Set digests: none in these records, so a difference of order alone cannot be told from any other")
+    checked = [a for a in complete if "unready" in a]
+    unready = Counter(name for a in checked for name in set(a["unready"]))
+    lines.append(f"Answers in which the server says the workspace was not ready (unready): in {sum(bool(a['unready']) for a in checked)} of {len(checked)} complete attempts, "
+                 f"{len(unready)} probes" + (f"; {len(complete) - len(checked)} attempts were recorded without this check" if len(checked) < len(complete) else "")
+                 if checked else "Answers in which the server says the workspace was not ready (unready): not recorded in these records")
+    lines += [f"  {name}: in {n} of {len(checked)}" + (" - in every attempt: the answer quotes the words, or the fixture is never ready" if n == len(checked) > 1 else "")
+              for name, n in sorted(unready.items())]
     gone = sorted(set(two) | set(ordered) | {name for name in seen if states[name][0] not in KEPT})
     lines.append(f"Probes that leave the catalogue or need a look ({len(gone)}): " + (", ".join(gone) or "none"))
     if ordered:

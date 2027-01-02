@@ -4,7 +4,10 @@
 It is observe.py with three differences: one pass over the catalogue, in its order or backwards; no answer is read,
 only its fingerprints are written down; every step of the attempt is timed. Nothing is replaced in an answer: the
 folder and the port are the same in every attempt, and what still differs from attempt to attempt is what the pilot
-is there to find. With --keep-texts the answers themselves are written down too, each value up to KEEP characters.
+is there to find. One thing is put in order: the keys the server's generic summary of a structure lists. Beside the
+digest of the remainder and of the structure stands one that does not see the order of lines and of items, so that
+a difference of order alone can be told. With --keep-texts the answers themselves are written down too, each value
+up to KEEP characters. After the probes the worker names the answers in which the server itself says it was not ready.
 """
 
 from __future__ import annotations
@@ -13,17 +16,25 @@ import argparse
 import hashlib
 import http.client
 import json
+import re
 import sys
 import time
 import traceback
 from pathlib import Path
 
-from observe import DEMO, EXTENSION, QUIET, READY, SETTLE, Malformed, Observer, Stop, admitted, askable, strict, tools
+from observe import DEMO, EXTENSION, READY, Malformed, Observer, Stop, admitted, askable, strict, tools
 from scanner.digest import digest
 from scanner.e2e import harness, ratchet
 
 KEEP = 20_000  # characters of one kept value; the record says how long a longer one was
 TYPES = ((type(None), "n"), (bool, "b"), (int, "i"), (float, "i"), (str, "s"), (dict, "o"), (list, "a"))  # bool before int
+# The text ToolContentText.describeObject makes of a structure: "OK - checks: 50 - keys: total, checks". It lists the keys
+# in the order the object happens to hold them, which is not the same in every EDT.
+SUMMARY = re.compile(r"(OK(?: - \w+: \d+)? - keys: )(\w+(?:, \w+)*)")
+# What the server says in an answer it gives before the workspace is ready, as its sources word it: MetadataDetailsView,
+# MetadataReferenceService, ProblemWarnings, ProjectStateChecker. A guide that quotes a label has it in backticks.
+UNREADY = re.compile(r"(?<!`)\*\*(?:Extension coverage|Scan) incomplete:\*\*|Still building \(markers may be incomplete\)|Project is building"
+                     r"|Please wait and retry|[Rr]etry once list_projects reports|not ready")
 
 
 def canon(value: object) -> str:
@@ -67,11 +78,19 @@ def unkeyed(value: object, path: str = "") -> list[str]:
 
 
 def remainder(result: dict, structured: object) -> dict:
-    """The answer without its structured content and without a text that is an exact JSON copy of it."""
+    """The answer without its structured content and without a text that is an exact JSON copy of it. A text that is
+    the generic summary of this structure lists its keys in their alphabetical order."""
     rest = {k: v for k, v in result.items() if k != "structuredContent"}
     if structured is not None and isinstance(rest.get("content"), list):
-        rest["content"] = [item for item in rest["content"] if not copy_of(item, structured)]
+        rest["content"] = [summed(item, structured) for item in rest["content"] if not copy_of(item, structured)]
     return rest
+
+
+def summed(item: object, structured: object) -> object:
+    found = SUMMARY.fullmatch(item["text"]) if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str) else None
+    if not found or not isinstance(structured, dict) or sorted(found[2].split(", ")) != sorted(structured):
+        return item
+    return {**item, "text": found[1] + ", ".join(sorted(structured))}  # type: ignore[union-attr]
 
 
 def copy_of(item: object, structured: object) -> bool:
@@ -91,6 +110,34 @@ def readable(rest: object) -> str:
     return "\n".join(lines).encode("utf-8", "replace").decode()
 
 
+def lines(rest: object) -> list[str]:
+    """The remainder as a heap of lines: those of every text and of the text of every embedded resource, anything else
+    in its canonical form. Two remainders that differ by the order of their lines alone give the same heap."""
+    if not isinstance(rest, dict) or not isinstance(rest.get("content"), list):
+        return sorted(readable(rest).split("\n"))
+    found = [f"{k}: {canon(v)}" for k, v in rest.items() if k != "content"]
+    for item in rest["content"]:
+        inner = item.get("resource") if isinstance(item, dict) else None
+        if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+            found += item["text"].split("\n")
+        elif isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            found += [canon({**item, "resource": {k: v for k, v in inner.items() if k != "text"}}), *inner["text"].split("\n")]
+        else:
+            found.append(canon(item))
+    return sorted(found)
+
+
+def any_order(value: object) -> object:
+    """The value with every array of objects, at any depth, in one order: that of the canonical forms of its items.
+    A text of several lines, such as a report a structure carries beside its rows, is the heap of its lines."""
+    if isinstance(value, dict):
+        return {k: any_order(v) for k, v in value.items()}
+    if isinstance(value, list):
+        items = [any_order(v) for v in value]
+        return sorted(items, key=canon) if items and all(isinstance(v, dict) for v in items) else items
+    return sorted(value.split("\n")) if isinstance(value, str) and "\n" in value else value
+
+
 def whole(kept: dict, **values: str) -> dict:
     """Adds the values themselves to what is kept of an answer, and the length of each that had to be cut."""
     for name, value in values.items():
@@ -102,22 +149,24 @@ def whole(kept: dict, **values: str) -> dict:
 
 def facts(result: object, keep: bool = False) -> dict:
     """What is kept of one answer. `class` is how a comparison could treat it: by its data, by its outcome only, or
-    as data with an array that cannot be compared item by item. With `keep`, "text" is the remainder as readable()
-    gives it and "structure" the canonical JSON of the structured content."""
+    as data with an array that cannot be compared item by item. "rest_set" and "data_set" are the digests of the
+    remainder as a heap of lines and of the structure with its arrays of objects in one order and its texts as heaps
+    of lines: they stay the same where "rest" and "data" differ by an order alone. With `keep`, "text" is the
+    remainder as readable() gives it and "structure" the canonical JSON of the structured content."""
     none = {"data": None, "rest": None, "class": "outcome_only"}
     if result is None:
         return none
     if result.rpc_error:  # type: ignore[attr-defined]
-        kept = {**none, "rest": mark(result.rpc_error)}  # type: ignore[attr-defined]
+        kept = {**none, "rest": mark(result.rpc_error), "rest_set": mark(lines(result.rpc_error))}  # type: ignore[attr-defined]
         return whole(kept, text=readable(result.rpc_error)) if keep else kept  # type: ignore[attr-defined]
     structured = result.result.get("structuredContent")  # type: ignore[attr-defined]
     rest = remainder(result.result, structured)  # type: ignore[attr-defined]
-    kept = {**none, "rest": mark(rest)}
+    kept = {**none, "rest": mark(rest), "rest_set": mark(lines(rest))}
     if keep:
         whole(kept, text=readable(rest))
     if structured is not None:
         loose = unkeyed(structured)
-        kept.update({"data": mark(structured), "class": "unobserved" if loose else "data", "unkeyed": loose, "leaves": leaves(structured)})
+        kept.update({"data": mark(structured), "data_set": mark(any_order(structured)), "class": "unobserved" if loose else "data", "unkeyed": loose, "leaves": leaves(structured)})
         if keep:
             whole(kept, structure=canon(structured))
     return kept
@@ -140,6 +189,7 @@ class Pilot(Observer):
     def __init__(self, args: argparse.Namespace):
         super().__init__(args)
         self.reverse, self.texts, self.doing, self.since, self.waits = args.reverse, args.keep_texts, "", 0.0, []
+        self.unready: list[str] = []  # the probes whose answer says the workspace was not ready
 
     def phase(self, name: str) -> None:
         """Says which step of the attempt begins, and how long the one before it took."""
@@ -159,25 +209,23 @@ class Pilot(Observer):
                 self.waits.append(round(time.monotonic() - began, 3))
         return waited
 
-    def settle(self) -> None:
-        """Until the answer of the service call and the files are the same in QUIET readings in a row."""
-        last, same, readings, end = None, 0, 0, time.monotonic() + SETTLE
-        while same < QUIET:
-            if time.monotonic() > end:
-                raise Stop("fixture-not-settled")
-            self.tell("call", id="fixture/settle", tool="get_problem_summary")
-            outcome, result = self.ask("get_problem_summary", {"projectName": DEMO})
-            if outcome != "ok":
-                raise Stop("fixture-not-settled" if outcome == "refused" else outcome)
-            now = (mark(result.result), mark(files(self.projects())))  # type: ignore[attr-defined]
-            same, last, readings = (same + 1 if now == last else 0), now, readings + 1
-            time.sleep(2)
+    def settle(self) -> int:
+        readings = super().settle()
         self.tell("settled", readings=readings)
+        return readings
+
+    def problems(self, result: object) -> object:
+        return mark(result.result)  # type: ignore[attr-defined]
+
+    def written(self) -> object:
+        return mark(files(self.projects()))
 
     def seen(self, probe: dict) -> dict:
         began = time.monotonic()
         outcome, result = self.ask(probe["tool"], probe["args"])
         seconds = round(time.monotonic() - began, 3)
+        if result is not None and UNREADY.search(json.dumps(result.raw, ensure_ascii=False)):  # type: ignore[attr-defined]
+            self.unready.append(probe["id"])
         try:
             return {"outcome": outcome, "seconds": seconds, **facts(result, self.texts)}
         except ValueError:  # NaN or Infinity: not JSON
@@ -216,6 +264,7 @@ class Pilot(Observer):
             if kept["outcome"] == "no-connection" or harness.calls_aborted():
                 raise Stop("no-answer" if kept["outcome"] == "no-answer" else "no-connection")
         self.phase("end")
+        self.tell("unready", probes=self.unready)
         after = files(self.projects())
         self.tell("files", before=mark(before), after=mark(after), wrote=sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p)))
         self.tell("log", signatures=sorted(digest(m) for m in ratchet._collect_our_errors(str(self.ws), None)[0]))

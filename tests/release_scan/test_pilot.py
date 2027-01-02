@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import observe
 import pilot
 import pilot_observe
 from scanner.e2e import harness, ratchet
-from test_observe import Case, Handler, said  # Case brings the server and no test of its own
+from test_observe import BUILDING, READY, Case, Handler, said, settle  # Case brings the server and no test of its own
 
 ONE, TWO = {"id": "one", "tool": "ask", "args": {"q": "1"}}, {"id": "two", "tool": "list_projects", "args": {"format": "json"}}
 ROWS = {"n": 1, "rows": [{"name": "a"}, {"name": "b"}]}
@@ -51,6 +54,15 @@ class Worker(Case):
         self.assertEqual((seen["files"]["wrote"], seen["files"]["before"] == seen["files"]["after"], seen["log"]["signatures"], seen["tools"]["count"]), ([], True, [], 7))
         self.assertEqual([c[0] for c in self.server.calls].count("ask"), 1, "one pass")
         self.assertRegex(one["leaves"]["/n"], r"^i[0-9a-f]{8}$", "a type letter and a digest, never the value")
+        self.assertEqual((seen["settled"], seen["unready"]), ({"readings": 1 + observe.QUIET}, []))
+        self.assertEqual([c for c in self.server.calls if c[0] == "get_project_errors" and c[1]["projectName"] in ("Demo", "DemoExt")],
+                         [("get_project_errors", {"projectName": name}) for name in ("Demo", "DemoExt")] * (1 + observe.QUIET), "the problems of both projects at every reading")
+
+    def test_the_answers_that_say_the_workspace_was_not_ready_are_named(self) -> None:
+        late = ONE | {"id": "late", "args": {"q": "2"}}
+        self.server.answers["ask"] = lambda args: said("**Origin:** core\n" + "**Extension coverage incomplete:** search dependencies or readiness could not be determined.\n" * (args["q"] == "2"))
+        seen = self.attempt([ONE, late, TWO], "--reverse")
+        self.assertEqual((seen["status"], seen["unready"]), ("complete", ["late"]))
 
     def test_the_answers_themselves_are_kept_on_request_only(self) -> None:
         long = ONE | {"id": "long", "args": {"q": "2"}}
@@ -103,7 +115,92 @@ class Worker(Case):
                 self.assertEqual((seen["status"], seen["failure"]["kind"]), want)
 
 
+class Rest(unittest.TestCase):
+    def test_the_pilot_waits_for_both_projects_too_and_tells_its_readings(self) -> None:
+        with tempfile.TemporaryDirectory() as box:
+            took, asked, told = settle(pilot_observe.Pilot, [BUILDING, BUILDING, READY], Path(box))
+        self.assertEqual((took, told[-1]), (3 + observe.QUIET, {"kind": "settled", "readings": 3 + observe.QUIET}))
+        self.assertEqual(len(asked), 4 * (1 + observe.QUIET))
+
+    def test_what_the_server_says_when_it_is_not_ready(self) -> None:
+        for name, text, want in [
+            ("the adopted copies of a details card", "**Origin:** core\n**Extension coverage incomplete:** search dependencies or readiness could not be determined.\n", True),
+            ("a search that could not inspect every module", "**Total references found:** 24\n\n**Scan incomplete:** the BSL code scan for Catalog.X could not inspect every module", True),
+            ("a search in a scope that is not ready", "**Scan incomplete:** search-scope project(s) still not ready: DemoExt (building). Wait for list_projects to report them 'ready' and retry.", True),
+            ("markers of a project that builds", "> \u26a0\ufe0f Still building (markers may be incomplete): DemoExt. Retry once the build ends.", True),
+            ("a refusal of a project that builds", "Project is building: the model or the reference index is still being computed. Please wait and retry.", True),
+            ("a wait that ran out", "Poll list_projects until the project reads 'ready'. Please wait and retry.", True),
+            ("advice to come back", "The count above may be low. Retry once list_projects reports every project ready.", True),
+            ("the same advice in a sentence", "Nothing was changed; retry once list_projects reports it ready.", True),
+            ("a model that is not ready", "This template's content could not be read right now (the project model is not ready); retry.", True),
+            ("a guide that quotes the label", "If the build has not ended, a `**Scan incomplete:**` paragraph after the count explains the gap.", False),
+            ("a search stopped by its limit", "**Search stopped early:** more than 3 reference(s) exist; the search stopped at limit=3", False),
+            ("a list that is ready", "| Demo | ready | Yes |\n| DemoExt | ready | Yes |", False),
+            ("a page that is not the last", "**Incomplete:** the time budget ran out. Retry once the file is readable.", False),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(bool(pilot_observe.UNREADY.search(json.dumps({"result": said(text)}, ensure_ascii=False))), want)
+
+
+def got(text: object = None, structured: object = None, **more: object) -> types.SimpleNamespace:
+    """An answer as harness.call gives it: `text` is a text, or a whole item of the content."""
+    content = [] if text is None else [text if isinstance(text, dict) else {"type": "text", "text": text}]
+    return types.SimpleNamespace(rpc_error=None, result={"content": content, **({} if structured is None else {"structuredContent": structured}), **more})
+
+
+def page(text: str) -> dict:
+    return {"type": "resource", "resource": {"uri": "embedded://page.md", "mimeType": "text/markdown", "text": text}}
+
+
 class Kept(unittest.TestCase):
+    def test_the_keys_of_a_generic_summary_are_told_in_one_order(self) -> None:
+        checks = {"total": 50, "activeProfile": "Default", "checks": [1, 2]}
+        for name, text, structured, want in [
+            ("with the number of its first array", "OK - checks: 2 - keys: total, activeProfile, checks", checks, "OK - checks: 2 - keys: activeProfile, checks, total"),
+            ("without an array", "OK - keys: b, a", {"a": 1, "b": 2}, "OK - keys: a, b"),
+            ("in order already", "OK - keys: a, b", {"a": 1, "b": 2}, "OK - keys: a, b"),
+            ("keys of another object", "OK - keys: b, a", {"a": 1, "c": 2}, "OK - keys: b, a"),
+            ("a key missing from the list", "OK - keys: b, a", {"a": 1, "b": 2, "c": 3}, "OK - keys: b, a"),
+            ("a summary that was cut", "OK - keys: b, a\u2026", {"a": 1, "b": 2}, "OK - keys: b, a\u2026"),
+            ("a sentence that goes on", "OK - keys: b, a. Done", {"a": 1, "b": 2}, "OK - keys: b, a. Done"),
+            ("a sentence that begins otherwise", "Said OK - keys: b, a", {"a": 1, "b": 2}, "Said OK - keys: b, a"),
+            ("a second line", "OK - keys: b, a\n", {"a": 1, "b": 2}, "OK - keys: b, a\n"),
+            ("a structure that is a list", "OK - keys: b, a", ["a", "b"], "OK - keys: b, a"),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(pilot_observe.remainder(got(text, structured).result, structured)["content"], [{"type": "text", "text": want}])
+        self.assertEqual(pilot_observe.remainder(got("OK - keys: b, a").result, None)["content"], [{"type": "text", "text": "OK - keys: b, a"}], "no structure, no summary of it")
+        one, other = (pilot_observe.facts(got(f"OK - checks: 2 - keys: {keys}", checks), True) for keys in ("total, activeProfile, checks", "activeProfile, total, checks"))
+        self.assertEqual((one["rest"], one["text"]), (other["rest"], "OK - checks: 2 - keys: activeProfile, checks, total"))
+
+    def test_a_digest_that_does_not_see_the_order(self) -> None:
+        rows = {"problems": [{"line": 1, "at": ["x", "y"]}, {"line": 2, "at": ["y"]}], "found": 2}
+        turned = {"found": 2, "problems": [{"at": ["y"], "line": 2}, {"line": 1, "at": ["x", "y"]}]}
+        deep = {"groups": [{"name": "g", "rows": [{"n": 1}, {"n": 2}]}, {"name": "h", "rows": []}]}
+        deeper = {"groups": [{"name": "h", "rows": []}, {"name": "g", "rows": [{"n": 2}, {"n": 1}]}]}
+        # (what differs, one answer, the other, whether rest, rest_set, data and data_set are the same)
+        for name, one, other, same in [
+            ("nothing", got("a\nb", rows), got("a\nb", rows), (True, True, True, True)),
+            ("the order of the lines of a text", got("| a |\n| b |\n| c |"), got("| c |\n| a |\n| b |"), (False, True, True, True)),
+            ("the order of the lines of a page", got(page("# P\n| a |\n| b |")), got(page("# P\n| b |\n| a |")), (False, True, True, True)),
+            ("a line twice", got("a\nb"), got("a\nb\nb"), (False, False, True, True)),
+            ("another line", got("a\nb"), got("a\nc"), (False, False, True, True)),
+            ("the address of a page", got(page("a")), got({"type": "resource", "resource": {"uri": "embedded://other.md", "mimeType": "text/markdown", "text": "a"}}), (False, False, True, True)),
+            ("the failure flag", got("a\nb"), got("a\nb", isError=True), (False, False, True, True)),
+            ("the order of the items of an array of objects", got(None, rows), got(None, turned), (True, True, False, True)),
+            ("the same in an array inside an item", got(None, deep), got(None, deeper), (True, True, False, True)),
+            ("the order of an array of values", got(None, {"path": ["a", "b"]}), got(None, {"path": ["b", "a"]}), (True, True, False, False)),
+            ("a value of an item", got(None, rows), got(None, {"found": 2, "problems": [{"line": 1, "at": ["x", "y"]}, {"line": 3, "at": ["y"]}]}), (True, True, False, False)),
+            ("the order of the lines of a report in the structure", got(None, {"report": "# P\n| a |\n| b |"}), got(None, {"report": "# P\n| b |\n| a |"}), (True, True, False, True)),
+            ("a line of such a report", got(None, {"report": "# P\n| a |"}), got(None, {"report": "# P\n| b |"}), (True, True, False, False)),
+        ]:
+            with self.subTest(name):
+                a, b = pilot_observe.facts(one), pilot_observe.facts(other)
+                self.assertEqual(tuple(a.get(key) == b.get(key) for key in ("rest", "rest_set", "data", "data_set")), same)
+        self.assertEqual(set(pilot_observe.facts(got("a"))) & {"rest_set", "data_set"}, {"rest_set"}, "no structure, no digest of it")
+        failed = pilot_observe.facts(types.SimpleNamespace(rpc_error={"code": -1, "message": "x"}, result={}))
+        self.assertEqual((failed["rest_set"] is not None, "data_set" in failed, pilot_observe.facts(None)), (True, False, {"data": None, "rest": None, "class": "outcome_only"}))
+
     def test_which_arrays_no_identity_can_compare(self) -> None:
         for name, value, want in [
             ("scalars", {"a": [1, 1, "x"]}, []),

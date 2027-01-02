@@ -88,10 +88,20 @@ def one_attempt(jobs: list[dict]) -> None:
     del jobs[0]["attempts"][1:]
 
 
+def unready(jobs: list[dict], *places: tuple[int, int, list[str]], checked: tuple[int, ...] = (1, 2, 3, 4, 5, 6), always: tuple[str, ...] = ()) -> None:
+    """The check of the answers was made in the attempts of the jobs `checked`: it named `always`, and more at `places`."""
+    for job in checked:
+        for a in jobs[job - 1]["attempts"]:
+            a["unready"] = list(always)
+    for job, n, names in places:
+        at(jobs, job, n)["unready"] += names
+
+
 SWAPPED = {"/n": "i1", "/rows/0/name": "s3", "/rows/1/name": "s2"}
 # (what happened, the change to the passing pilot, the criteria that fail, what the report says)
 ROWS = [
-    ("nothing differs", lambda jobs: None, set(), ["0 of 60 attempts failed", "Probes that differ between attempts (0 of 20)", "comparable 10 of 10", "2 x 200 + 4 x 240 = 1360 s of 2520 s"]),
+    ("nothing differs", lambda jobs: None, set(), ["0 of 60 attempts failed", "Probes that differ between attempts (0 of 20)", "comparable 10 of 10", "2 x 200 + 4 x 240 = 1360 s of 2520 s",
+                                                   "Set digests: none in these records", "was not ready (unready): not recorded in these records"]),
     ("three attempts fail, none after another", lambda jobs: fail(jobs, (1, 2), (2, 5), (3, 10)), set(), ["3 of 60 attempts failed", "no-answer at s3 x3"]),
     ("four attempts fail", lambda jobs: fail(jobs, (1, 2), (2, 5), (3, 10), (4, 1)), {1}, ["4 of 60 attempts failed"]),
     ("two attempts fail in a row", lambda jobs: fail(jobs, (1, 2), (1, 3)), {1}, ["two in a row 1 times"]),
@@ -119,6 +129,23 @@ ROWS = [
     ("a probe slower than half its limit", lambda jobs: once(jobs, "s5", seconds=91), {7}, ["probe 91.0 s of 90 s (s5)", "slower than half the limit: s5 91.0 s"]),
     ("nothing of a failed attempt is compared", a_failed_attempt_with_answers_of_its_own, set(), ["1 of 60 attempts failed", "Probes that differ between attempts (0 of 20)", "log signatures: 1 in every attempt, 0 in some", "start 60.0 s"]),
     ("one complete attempt repeats nothing", one_attempt, {1, 2, 3, 4, 5}, ["1 of 60 made"]),
+    ("no answer says the workspace was not ready", unready, set(), ["was not ready (unready): in 0 of 60 complete attempts, 0 probes\n"]),
+    ("answers that say the workspace was not ready", lambda jobs: unready(jobs, (2, 3, ["s1", "t1"]), (4, 4, ["s1"])), set(),
+     ["was not ready (unready): in 2 of 60 complete attempts, 2 probes\n", "  s1: in 2 of 60\n", "  t1: in 1 of 60\n"]),
+    ("an answer that says so in every attempt", lambda jobs: unready(jobs, (2, 3, ["s1"]), always=("t9",)), set(), ["in 60 of 60 complete attempts, 2 probes", "  t9: in 60 of 60 - in every attempt"]),
+    ("records of which some were made without that check", lambda jobs: unready(jobs, (1, 3, ["s1"]), checked=(1,)), set(),
+     ["in 1 of 10 complete attempts, 1 probes; 50 attempts were recorded without this check", "  s1: in 1 of 10\n"]),
+    ("a failed attempt is not counted there either", lambda jobs: (unready(jobs, (1, 2, ["s1"])), fail(jobs, (1, 2))), set(), ["in 0 of 59 complete attempts, 0 probes"]),
+    ("a text that differs by the order of its lines alone", lambda jobs: (every(jobs, "t4", rest_set="q"), once(jobs, "t4", rest="x")), set(),
+     ["Of them, 1 differ by the order of lines or items alone", "  t4: rest order-only: one set digest for 2 values"]),
+    ("a structure that differs by the order of its items alone", lambda jobs: (every(jobs, "s1", data_set="q"), once(jobs, "s1", data="x", leaves=SWAPPED)), set(),
+     ["Of them, 1 differ by the order", "  s1: data order-only: one set digest for 2 values"]),
+    ("a text that differs in more than its order", lambda jobs: (every(jobs, "t4", rest_set="q"), once(jobs, "t4", rest="x", rest_set="z")), set(),
+     ["Of them, 0 differ by the order", "  t4: rest not order-only: 2 set digests for 2 values"]),
+    ("the order of the text alone, and more than the order in the structure", lambda jobs: (every(jobs, "s1", rest_set="q", data_set="q"), once(jobs, "s1", rest="x", data="x", data_set="z", leaves=SWAPPED)), set(),
+     ["Of them, 0 differ by the order", "  s1: rest order-only: one set digest for 2 values; data not order-only: 2 set digests for 2 values"]),
+    ("an answer recorded without its set digest", lambda jobs: (every(jobs, "t5", rest_set="q"), once(jobs, "t4", rest="x")), set(), ["Of them, 0 differ by the order", "  t4: rest has no set digest in these records"]),
+    ("an outcome is no matter of order", lambda jobs: (every(jobs, "t5", rest_set="q"), once(jobs, "t0", outcome="refused")), set(), ["Of them, 0 differ by the order", "  t0: the outcome alone differs"]),
 ]
 
 

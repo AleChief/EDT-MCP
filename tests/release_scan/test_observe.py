@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import io
 import json
 import socketserver
 import subprocess
@@ -61,7 +62,7 @@ class Plugin(http.server.ThreadingHTTPServer):
         if tool in self.answers:
             given = self.answers[tool]
             return given(args) if callable(given) else given
-        if tool == "get_project_errors":
+        if tool == "get_project_errors" and not (self.ws / args["projectName"]).is_dir():
             self.write_log(2, f"Failed tools/call: get_project_errors - Project not found: {args['projectName']}")
             return said("Project not found", isError=True)
         if tool == "import_configuration_from_xml":
@@ -142,6 +143,62 @@ class Case(unittest.TestCase):
                 for name, value in keep.items():
                     setattr(harness, name, value)
         return collect.record(lines, "", lambda: True)
+
+
+READY = {"states": ("ready", "ready"), "summary": ("218", "7"), "found": (218, 7), "file": ""}
+BUILDING = READY | {"states": ("ready", "building")}
+
+
+def settle(kind: type, readings: list[dict], box: Path) -> tuple[object, list[str], list[dict]]:
+    """settle() of a worker that was never started, on a harness that shows the fixture as `readings` say it is, the
+    last of them from then on. Time passes only while the worker sleeps. Returns the number of readings settle() took,
+    or the code it stopped with; the tools it asked about the problems; the lines it wrote."""
+    worker, asked, clock, at = kind.__new__(kind), [], argparse.Namespace(now=0.0), [READY]
+    worker.ws, worker.files, worker.out, worker.replace, worker.known, worker.raw = box / "ws", box / "files", io.StringIO(), [], frozenset(), None
+    for folder in worker.projects():
+        folder.mkdir(parents=True, exist_ok=True)
+    left = iter(readings)
+
+    def states(names: tuple[str, ...], timeout: float, ctx: str = "") -> dict:
+        at[0] = next(left, at[0])
+        (worker.ws / observe.DEMO / "a.txt").write_text(at[0]["file"], encoding="utf-8")
+        return dict(zip(observe.FIXTURE, at[0]["states"])) if timeout < 0 else {}  # with time to wait it would not be one reading
+
+    def call(tool: str, args: dict) -> harness.Result:
+        asked.append(tool)
+        of = observe.FIXTURE.index(args["projectName"])
+        # the rows of the list are others at every call: only their number is to count
+        text = f"**Total:** {at[0]['summary'][of]}" if tool == "get_problem_summary" else f"# Configuration Problems\n\n**Found:** {at[0]['found'][of]}\n\n| row {len(asked)} |\n"
+        return harness.Result({"jsonrpc": "2.0", "id": 1, "result": said(text)})
+    clock.monotonic, clock.sleep = lambda: clock.now, lambda seconds: setattr(clock, "now", clock.now + seconds)
+    with mock.patch.object(observe, "time", clock), mock.patch.object(harness, "wait_for_named_projects_ready", states), mock.patch.object(harness, "call", call):
+        try:
+            took: object = worker.settle()
+        except observe.Stop as e:
+            took = str(e)
+    return took, asked, [json.loads(line) for line in worker.out.getvalue().splitlines()]
+
+
+class Settle(unittest.TestCase):
+    def test_the_fixture_is_at_rest_after_quiet_readings_of_both_projects(self) -> None:
+        for name, readings, want in [
+            ("nothing moves", [READY], 1 + observe.QUIET),
+            ("the extension is ready at the third reading", [BUILDING, BUILDING, READY], 3 + observe.QUIET),
+            ("the base builds again at the third reading", [READY, READY, READY | {"states": ("building", "ready")}, READY], 4 + observe.QUIET),
+            ("a problem more in the summary of the extension", [READY, READY, READY | {"summary": ("218", "8")}], 3 + observe.QUIET),
+            ("a problem more in the list of the extension", [READY, READY, READY | {"found": (218, 8)}], 3 + observe.QUIET),
+            ("a problem more in the list of the base", [READY, READY, READY | {"found": (219, 7)}], 3 + observe.QUIET),
+            ("a file written at the third reading", [READY, READY, READY | {"file": "x"}], 3 + observe.QUIET),
+            ("an extension that is never ready", [BUILDING], "fixture-not-settled"),
+        ]:
+            with self.subTest(name), tempfile.TemporaryDirectory() as box:
+                took, asked, told = settle(observe.Observer, readings, Path(box))
+                self.assertEqual(took, want)
+                ready = sum(r["states"] == READY["states"] for r in readings) + took - len(readings) if isinstance(took, int) else 0
+                self.assertEqual(asked, ["get_problem_summary", "get_project_errors"] * 2 * ready, "nothing is asked of a project that is not ready")
+                self.assertEqual({(line["kind"], line["id"]) for line in told}, {("call", "fixture/settle")})
+                if not ready:
+                    self.assertEqual(len(told), observe.SETTLE // 2 + 1, "a reading every two seconds until the time is over")
 
 
 class Answers(Case):

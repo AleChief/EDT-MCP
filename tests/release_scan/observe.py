@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -26,9 +27,10 @@ from scanner.digest import digest
 from scanner.e2e import harness, ratchet
 
 HERE = Path(__file__).resolve().parent
-DEMO, EXTENSION = "Demo", "DemoExt"
+DEMO, EXTENSION = FIXTURE = "Demo", "DemoExt"
 READY = 420  # seconds for an imported project to become ready
 SETTLE, QUIET = 240, 3  # seconds to wait for the background checks; equal readings in a row that mean they are done
+FOUND = re.compile(r"\*\*Found:\*\* (\d+)")  # how get_project_errors begins: the number of all problems, whatever rows it shows
 # Tools that also write, by the argument that makes them read. harness.READ_ONLY_MODEL_ACTIONS covers the model writers.
 MIXED = {"template_content": ("method", {"read", "help"}), "project_checks": ("action", {"list", "profiles"})}
 FIXTURE_IMPORT = "import_configuration_from_xml"  # the one write the scan makes, into the workspace it owns
@@ -182,19 +184,42 @@ class Observer:
         if result is None or harness.wait_for_named_projects_ready([project], READY, project).get(project) != "ready":
             raise Stop("fixture-not-loaded")
 
-    def settle(self) -> None:
-        """Until the background checks stop adding markers and writing files."""
-        last, same, end = None, 0, time.monotonic() + SETTLE
+    def settle(self) -> int:
+        """Until the background checks stop adding markers and writing files: QUIET readings in a row, each with both
+        projects ready and the same as the one before it. Returns how many readings that took."""
+        last, same, readings, end = None, 0, 0, time.monotonic() + SETTLE
         while same < QUIET:
             if time.monotonic() > end:
                 raise Stop("fixture-not-settled")
-            self.tell("call", id="fixture/settle", tool="get_problem_summary")
-            outcome, result = self.ask("get_problem_summary", {"projectName": DEMO})
-            if outcome != "ok":
-                raise Stop("fixture-not-settled" if outcome == "refused" else outcome)
-            now = (Reader(self.replace, self.known).read(result.result), tree(self.projects()))
-            same, last = (same + 1 if now == last else 0), now
+            now = self.reading()
+            same, last, readings = (same + 1 if now is not None and now == last else 0), now, readings + 1
             time.sleep(2)
+        return readings
+
+    def reading(self) -> object:
+        """What settle() compares: the problem summary and the number of problems of each project, and the files.
+        None while list_projects does not report every project of the fixture ready: nothing else is asked then."""
+        self.tell("call", id="fixture/settle", tool="list_projects")
+        states = harness.wait_for_named_projects_ready(FIXTURE, -1, "fixture/settle")  # no time to wait: one reading
+        if any(states.get(project) != "ready" for project in FIXTURE):
+            return None
+        seen = []
+        for project in FIXTURE:
+            for tool in ("get_problem_summary", "get_project_errors"):
+                self.tell("call", id="fixture/settle", tool=tool)
+                outcome, result = self.ask(tool, {"projectName": project})
+                if outcome != "ok":
+                    raise Stop("fixture-not-settled" if outcome == "refused" else outcome)
+                # Of get_project_errors the number of problems alone: the order of its rows is not the same in every EDT.
+                count = FOUND.search(result.text) if tool == "get_project_errors" else None  # type: ignore[attr-defined]
+                seen.append(int(count[1]) if count else self.problems(result))
+        return seen, self.written()
+
+    def problems(self, result: object) -> object:
+        return Reader(self.replace, self.known).read(result.result)  # type: ignore[attr-defined]
+
+    def written(self) -> object:
+        return tree(self.projects())
 
     def projects(self) -> list[Path]:
         return [self.ws / DEMO, self.ws / EXTENSION, self.files]

@@ -6,7 +6,8 @@
 
 An attempt is a new EDT on a new copy of the fixture, always in the same folder and on the same port, with the tool
 profile of the golden contract; every probe is asked once. A record holds how the attempt ended, how long its steps
-took and, per probe, how the call ended and digests of the answer. pilot_report.py reads the records of all jobs.
+took and, per probe, how the call ended and digests of the answer; "unready" names the probes whose answer says the
+workspace was not ready. pilot_report.py reads the records of all jobs.
 With --keep-texts (or PILOT_KEEP_TEXTS=1) a record also holds the answers themselves, for pilot_report.py --diff.
 """
 
@@ -134,6 +135,8 @@ def record(lines: Path, why: str, alive: bool, planned: list[dict]) -> dict:
             seen["probes"][fact.pop("id")] = fact
         elif kind in ("tools", "files", "log", "settled"):
             seen[kind] = fact
+        elif kind == "unready":
+            seen[kind] = fact["probes"]
         elif kind == "stop":
             stop, where = fact["code"], fact.get("where", "")
         whole = kind == "end"
