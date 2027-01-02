@@ -760,4 +760,4 @@ def write(folder: Path) -> None:
 
 
 if __name__ == "__main__":  # python scanner/fixture.py: writes the manifest again after a deliberate change
-    (Path(__file__).parent / "fixture.sha256").write_text(manifest(), encoding="utf-8", newline="\n")
+    (Path(__file__).parent / "fixture.sha256").write_bytes(manifest().encode("utf-8"))
