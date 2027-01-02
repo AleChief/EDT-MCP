@@ -3,7 +3,8 @@
 the real one is, in one of three ways:
 
     the p2 director   copies scenario.json from the p2 folder of the build into the copy of EDT being installed, and
-                      lists the bundles the scenario names under "bundles" ("name,version") in its bundles.info
+                      lists the bundles the scenario names under "bundles" ("name,version") in its bundles.info;
+                      with "install": "fail" in the scenario it ends with an error, with "hang" it never ends
     -initialize       ends at once, with the code the scenario names under "warmup": a code for every such start, or
                       a list with one for the first, the second and so on; 0 when it names none
     a start           serves /health and the MCP endpoint on EDT_MCP_PORT and answers as the scenario says
@@ -13,14 +14,16 @@ others in that start of this copy of EDT, counted from 1 ("calls" are merged too
 
     tools     entries of tools/list, added to the tools every build has; an entry with the name of one replaces it
     pages     how many pages tools/list is sent in
-    start     "die": the start ends at once; "hang": it never answers on /health
+    start     "die": the start ends at once; "hang": it never answers on /health; "slow": its answer on /health
+              never ends, a header now and then
     list      "error": tools/list is answered with an error
     own       "silent": the line a caller asks for is not written to the log
     load      "refuse": the import of a project is refused
     ready     false: an imported project never reads ready
     settle    "never": every reading of the problems differs from the one before it
     calls     what a tools/call of a tool does: {"result": {...}} or {"error": {...}}, or "does": "hang" (no answer),
-              "drop" (the connection is closed), "die" (the process ends), "not-json"; beside it "writes": a file
+              "drop" (the connection is closed), "die" (the process ends), "not-json", "trickle" (an answer that
+              never ends, a byte now and then); beside it "writes": a file
               under the workspace, "logs": the message of an error entry of the log, and "then": "die" (the
               call is answered, and the process ends on the request that comes next, whenever it comes, without
               an answer to it). "first": {...} is what the first call of the tool in a start does instead.
@@ -104,8 +107,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             journal(kind="down", asked=asked)
             os._exit(3)
 
+    def trickle(self, piece):
+        """Sends without an end, a piece now and then, until the other side hangs up."""
+        try:
+            while True:
+                self.wfile.write(piece)
+                self.wfile.flush()
+                time.sleep(0.1)
+        except OSError:
+            self.close_connection = True
+
     def do_GET(self):
         self.gone(self.path)
+        if self.path == "/health" and self.server.plan.get("start") == "slow":
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+            return self.trickle(b"X-Wait: more\r\n")
         self.send(200 if self.path == "/health" else 404, b"ok")
 
     def do_POST(self):
@@ -179,6 +195,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.connection.shutdown(socket.SHUT_RDWR)
         if how == "not-json":
             return self.send(200, b"not json")
+        if how == "trickle":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000000")
+            self.end_headers()
+            return self.trickle(b" ")
         if does.get("then") == "die":
             self.server.down = True  # before the answer goes out: the request that comes after it is never answered
         self.answer(message, does.get("result", text("ok")), does.get("error"))
@@ -192,7 +214,12 @@ class Server(http.server.ThreadingHTTPServer):
 def install(args):
     site, home = urllib.parse.urlparse(value(args, "-repository").split(",")[0]), Path(value(args, "-destination"))
     shutil.copy(Path(urllib.request.url2pathname(site.path)) / "scenario.json", home / "scenario.json")
-    bundles = json.loads((home / "scenario.json").read_text(encoding="utf-8")).get("bundles")
+    told = json.loads((home / "scenario.json").read_text(encoding="utf-8"))
+    if told.get("install") == "hang":
+        time.sleep(3600)
+    if told.get("install") == "fail":
+        return 13
+    bundles = told.get("bundles")
     if bundles is not None:
         listed = home / "configuration" / "org.eclipse.equinox.simpleconfigurator" / "bundles.info"
         listed.parent.mkdir(parents=True, exist_ok=True)
