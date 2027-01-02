@@ -2,14 +2,18 @@
 of the commit the scan compares with, made in the same way. Otherwise the base is observed in the run itself, and
 without a build of it nothing is compared."""
 
+import contextlib
 import copy
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+import scan
 from scanner import catalogue, collect
-from stand import FAKE, PROBES, Stand, build, needs_launcher, tool
+from stand import FAKE, PROBES, Stand, answer, build, needs_launcher, tool
+from test_an_attempt_and_its_stops import EARLY
 from test_confirmation import seen
 
 PLANNED = catalogue.check({"probes": PROBES})
@@ -34,6 +38,7 @@ REFUSED = [
     ("made without a field of the identity", but(lambda kept: kept["identity"].pop("image")), ("image",)),
     ("of another commit", but(lambda kept: kept.update(revision="b1")), ("revision",)),
     ("of no commit", but(lambda kept: kept.pop("revision")), ("revision",)),
+    ("with a probe the server was not ready for", but(lambda kept: (kept["probes"].pop("beta.named"), kept["unready"].append("beta.named"))), ("unready",)),
     ("of an attempt that was not complete", but(lambda kept: kept.update(complete=False)), ("complete",)),
     ("not said to be complete", but(lambda kept: kept.pop("complete")), ("complete",)),
     ("without the record of a probe", but(lambda kept: kept["probes"].pop("beta.named")), ("complete",)),
@@ -57,13 +62,34 @@ class ABaselineIsRefused(unittest.TestCase):
     def test_a_baseline_is_refused(self):
         self.assertEqual((), collect.refused(KEPT, IDENTITY, "b0", PLANNED))
         self.assertEqual((), collect.refused(json.loads(json.dumps(KEPT)), dict(reversed(IDENTITY.items())), "b0", PLANNED), "as it is read from its file")
-        unready = but(lambda kept: (kept["probes"].pop("beta.named"), kept["unready"].append("beta.named")))
-        self.assertEqual((), collect.refused(unready, IDENTITY, "b0", PLANNED), "a probe the server was not ready for is a probe of a complete attempt")
         unchecked = but(lambda kept: (kept["probes"].pop("beta.named"), kept["unchecked"].append("beta.named")))
         self.assertEqual((), collect.refused(unchecked, IDENTITY, "b0", PLANNED), "an answer that cannot be checked will be the same one in a scan made now")
         for name, kept, expected in REFUSED:
             with self.subTest(name):
                 self.assertEqual(expected, collect.refused(kept, IDENTITY, "b0", PLANNED))
+
+    def test_a_commit_without_a_name_is_no_commit(self):
+        for name in ("", " ", None):
+            with self.subTest(repr(name)):
+                unnamed = but(lambda kept, name=name: kept.update(revision=name))
+                self.assertEqual(("revision",), collect.refused(unnamed, IDENTITY, name, PLANNED), "two commits without a name are not the same commit")
+                self.assertEqual(("revision",), collect.refused(KEPT, IDENTITY, name, PLANNED))
+        # (the options, whether they are taken)
+        for options, taken in (
+                (["--record", "kept.json", "--head-name", "c0ffee"], True),
+                (["--record", "kept.json"], False),
+                (["--record", "kept.json", "--head-name", " "], False),
+                (["--saved-base", "kept.json", "--base", "p2", "--base-name", "b0"], True),
+                (["--saved-base", "kept.json", "--base", "p2"], False),
+                (["--saved-base", "kept.json", "--base-name", ""], False),
+                (["--base", "p2"], True)):
+            with self.subTest(" ".join(options)), contextlib.redirect_stderr(io.StringIO()) as said:
+                try:
+                    scan.parsed(["--head", "p2", *options])
+                except SystemExit as stop:
+                    self.assertEqual((4, False), (stop.code, taken), said.getvalue())
+                else:
+                    self.assertTrue(taken)
 
     def test_what_makes_an_observation(self):
         before = tempfile.tempdir
@@ -109,8 +135,15 @@ class ABaselineInAScan(unittest.TestCase):
                 self.assertEqual((3, "incomplete", ["not_checked: baseline-missing"]), (run.code, run.result, run.lines))
                 self.assertEqual([], run.journal("head"), "nothing is observed")
                 self.assertEqual(3, run.coverage["not_compared"])
+            with self.subTest("the server was not ready for a probe of it: the base is observed in the run"):
+                early = stand.recorded(build(calls={"gamma": answer(text=EARLY)}), "b0")
+                self.assertEqual(["gamma.all"], json.loads(early.read_text(encoding="utf-8"))["unready"])
+                run = stand.scan(build(), build(), "--saved-base", str(early), "--base-name", "b0")
+                self.assertEqual((0, "clean", [], "rescanned"), (run.code, run.result, run.lines, run.document["scan"]["baseline"]))
+                self.assertIn("unready", run.said)
+                self.assertEqual(1, len(run.journal("base", "start")))
             with self.subTest("there is no kept observation and no build of the base"):
-                run = stand.scan(build(), None, "--saved-base", str(stand.root / "none.json"))
+                run = stand.scan(build(), None, "--saved-base", str(stand.root / "none.json"), "--base-name", "b0")
                 self.assertEqual((3, "incomplete", ["not_checked: baseline-missing"]), (run.code, run.result, run.lines))
 
 

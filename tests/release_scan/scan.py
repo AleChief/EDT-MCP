@@ -3,9 +3,10 @@
 
   python scan.py --edt DIR --head ./pr-p2 --base ./master-p2            a build against another build
   python scan.py --edt DIR --head 2.34.1 --base 2.33.1                  a release against a release
-  python scan.py --edt DIR --head ./master-p2 --record master.json      keep what a build answers, to compare with later
-  python scan.py --edt DIR --head ./pr-p2 --saved-base master.json --base ./master-p2
-                                                                        compare with what was kept
+  python scan.py --edt DIR --head ./master-p2 --head-name SHA --record master.json
+                                                                        keep what a build answers, to compare with later
+  python scan.py --edt DIR --head ./pr-p2 --saved-base master.json --base-name SHA --base ./master-p2
+                                                                        compare with what was kept of that commit
 
 A build is a version of a published release, a p2 folder or a zip.
 
@@ -386,6 +387,10 @@ def parsed(argv: list | None) -> argparse.Namespace:
     args = ap.parse_args(argv)
     if not (args.record or args.base or args.saved_base):
         ap.error("nothing to compare with: give --base or --saved-base, or --record to keep the observation")
+    if args.record and not collect.named(args.head_name):
+        ap.error("--record keeps the observation of a commit: name the commit with --head-name")
+    if args.saved_base and not collect.named(args.base_name):
+        ap.error("--saved-base is the observation of a commit: name the commit to compare with by --base-name")
     return args
 
 

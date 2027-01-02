@@ -62,7 +62,7 @@ class AnAttemptAndItsStops(unittest.TestCase):
             self.assertEqual(2, run.document["scan"]["attempts"])
         for name, made, limits, code, exit_code, called in STOPS:
             with self.subTest(name), Stand() as stand:
-                run = stand.scan(made, None, "--record", str(stand.root / "kept.json"), limits=limits)
+                run = stand.scan(made, None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=limits)
                 self.assertEqual((exit_code, "incomplete", [f"not_checked: {code}"]), (run.code, run.result, run.lines))
                 self.assertEqual(1, len(run.journal("head", "start")), "a stop is not tried again")
                 self.assertFalse((stand.root / "kept.json").exists())
@@ -70,7 +70,7 @@ class AnAttemptAndItsStops(unittest.TestCase):
                 if called is not None:
                     self.assertEqual(called, run.called("head"))
         with self.subTest("the fixture does not get ready: no probe is asked"), Stand() as stand:
-            run = stand.scan(build(ready=False), None, "--record", str(stand.root / "kept.json"), limits=dataclasses.replace(LIMITS, ready=0.2))
+            run = stand.scan(build(ready=False), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=dataclasses.replace(LIMITS, ready=0.2))
             self.assertEqual((3, ["not_checked: not-reached head fixture-not-loaded $start 3 $start"]), (run.code, run.lines))
             self.assertEqual(2, len(run.journal("head", "start")), "that is a failure of the build: it is tried once more")
             self.assertFalse(set(PROBED) & set(run.called("head")))

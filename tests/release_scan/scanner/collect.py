@@ -128,18 +128,26 @@ def kept(seen: dict, identity: dict, revision: str) -> dict:
     return {"format": FORMAT, "complete": True, "revision": revision, "identity": identity, **seen}
 
 
+def named(revision: object) -> bool:
+    """Whether this names a commit. Two observations of no commit are not observations of the same one."""
+    return isinstance(revision, str) and bool(revision.strip())
+
+
 def refused(saved: object, identity: dict, revision: str, planned: list) -> tuple:
     """Why a kept observation cannot stand for the base of this scan: the names of what does not fit, none when it
     can. It must be the observation of a complete attempt, of the commit the scan compares with, made the same way:
-    every field of the identity the same."""
+    every field of the identity the same. And the server must have been ready for every probe of it: one it was not
+    ready for may answer in a scan of the base made now."""
     if not isinstance(saved, dict) or saved.get("format") != FORMAT:
         return ("format",)
     made = saved.get("identity") if isinstance(saved.get("identity"), dict) else {}
     found = [name for name in IDENTITY if made.get(name) != identity[name]]
-    if saved.get("revision") != revision:
+    if not named(revision) or saved.get("revision") != revision:
         found.append("revision")
     if saved.get("complete") is not True or not whole(saved, planned):
         found.append("complete")
+    elif saved["unready"]:
+        found.append("unready")
     return tuple(found)
 
 

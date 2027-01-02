@@ -44,7 +44,7 @@ class TheBoxAndThePort(unittest.TestCase):
         with self.subTest("the folder is taken"), Stand() as stand:
             stand.box.mkdir()
             (stand.box / "theirs.txt").write_text("not of this scan", encoding="utf-8")
-            run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), limits=SOON)
+            run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
             self.assertEqual((3, "incomplete", BUSY), (run.code, run.result, run.lines))
             self.assertEqual([], run.journal("head", "start"), "no EDT was started")
             self.assertEqual("not of this scan", (stand.box / "theirs.txt").read_text(encoding="utf-8"), "and nothing of the folder was removed")
@@ -52,7 +52,7 @@ class TheBoxAndThePort(unittest.TestCase):
         with self.subTest("the port is taken for longer than the scan waits"), Stand() as stand:
             holder = Holder()
             try:
-                run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), limits=SOON)
+                run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
             finally:
                 holder.close()
             self.assertEqual((3, "incomplete", BUSY), (run.code, run.result, run.lines))
@@ -65,7 +65,7 @@ class TheBoxAndThePort(unittest.TestCase):
                 os.symlink(stand.root / "elsewhere", stand.box, target_is_directory=True)
             except OSError:
                 self.skipTest("this system lets no link be made; the rows before this one passed")
-            run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), limits=SOON)
+            run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
             self.assertEqual((3, "incomplete", BUSY), (run.code, run.result, run.lines))
             self.assertEqual([], run.journal("head", "start"))
             self.assertTrue(os.path.islink(stand.box) and not os.listdir(stand.root / "elsewhere"), "the link is there and nothing was put behind it")
