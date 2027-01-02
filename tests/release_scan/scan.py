@@ -34,7 +34,7 @@ from typing import NoReturn
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or newer is required.")
 
-from scanner import catalogue, collect, compare, contract, record, release
+from scanner import catalogue, collect, compare, contract, disk, record, release
 from scanner.canon import canon
 from scanner.edt import NoLauncher, bundles_of
 from scanner.limits import Limits
@@ -251,7 +251,7 @@ class Scan:
         document = {"scan": told, **{name: sorted(self.rows[name], key=canon) for name in LISTS}, "coverage": coverage, "complete": True}
         self.args.out.parent.mkdir(parents=True, exist_ok=True)
         draft = self.args.out.with_name(self.args.out.name + ".part")
-        draft.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8", newline="\n")
+        disk.put(draft, (json.dumps(document, indent=1) + "\n").encode("utf-8"))
         os.replace(draft, self.args.out)
 
     def left(self) -> float:

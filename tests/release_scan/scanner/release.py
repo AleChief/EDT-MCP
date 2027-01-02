@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from scanner.disk import put
 from scanner.edt import build_of, java_of, launcher, stop_tree
 from scanner.limits import Limits
 
@@ -76,7 +77,7 @@ def released(version: str, cache: Path) -> tuple[Path, str]:
         want = next((line.split()[0] for line in sums.splitlines() if line.split()[1:] in ([name], ["*" + name])), "")
         if not kept.is_file() or hashlib.sha256(kept.read_bytes()).hexdigest() != want:
             kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_bytes(fetch(f"{RELEASES}/v{version}/{name}"))
+            put(kept, fetch(f"{RELEASES}/v{version}/{name}"))
     except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
         raise Unavailable("release-not-downloaded") from e
     data = kept.read_bytes()
@@ -88,6 +89,7 @@ def released(version: str, cache: Path) -> tuple[Path, str]:
 
 def unpacked(data: bytes, dest: Path) -> Path:
     shutil.rmtree(dest, ignore_errors=True)  # from the checked archive every time: a kept folder proves nothing
+    dest.mkdir(parents=True)  # a link in the place of the folder is not removed, and nothing is unpacked behind it
     zipfile.ZipFile(io.BytesIO(data)).extractall(dest)
     return dest
 
@@ -164,7 +166,7 @@ def with_plugin(home: Path, site: Path, dest: Path, java: Path | None, end: floa
         for i, line in enumerate(lines[:-1]):
             if line.strip() == "-vm" and not Path(lines[i + 1].strip()).is_absolute() and (home / lines[i + 1].strip()).exists():
                 lines[i + 1] = str((home / lines[i + 1].strip()).resolve())
-                ini.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
+                put(ini, (os.linesep.join(lines) + os.linesep).encode("utf-8", "surrogateescape"))  # a link of the given EDT is not written behind
     # From its own repository alone, the build can add nothing but its own bundles. Given the EDT repositories too, p2
     # also swaps third-party bundles of EDT, another set each time, and the two builds would run in different EDTs.
     # They are offered only to a build that needs something this EDT does not have.

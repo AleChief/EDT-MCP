@@ -107,6 +107,17 @@ def leave(box: Path) -> None:
         _OURS.pop(box, None)
 
 
+def copy_out(box: Path, evidence: Path) -> None:
+    """Copies what an attempt wrote into its folder of the evidence. A link in the place of that folder is not
+    written behind: FileExistsError. A link in the place of a copy is replaced by the copy."""
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    if disk.folder(evidence) is None:
+        os.mkdir(evidence)
+    for name in ("edt.log", "worker.log", "observed.jsonl"):
+        if (box / name).is_file():
+            disk.put(evidence / name, (box / name).read_bytes())
+
+
 def scanner_id(probes: Path) -> str:
     """A digest of what asks the questions and reads the answers: the code of the scan, its catalogue, the list of
     files of its fixture, and the harness and the log ratchet of the e2e suite. The port, the profile of tools and the
@@ -238,12 +249,11 @@ def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: 
     finally:
         if edt:
             edt.stop()
-        if evidence:
-            evidence.mkdir(parents=True, exist_ok=True)
-            for name in ("edt.log", "worker.log", "observed.jsonl"):
-                if (box / name).is_file():
-                    shutil.copy(box / name, evidence / name)
-        leave(box)
+        try:
+            if evidence:
+                copy_out(box, evidence)
+        finally:
+            leave(box)
 
 
 def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, anchor: dict | None, clock: object = time.monotonic) -> Attempt:
