@@ -191,6 +191,12 @@ class TheResultFile(unittest.TestCase):
                 ("it lacks a list", CLEAN.replace("lost_fields: []\n", ""), "r1"),
                 ("a row of it is not JSON", CLEAN.replace("broken: []", "broken:\n  - {code: value-changed}"), "r1"),
                 ("its first line is another", CLEAN.replace("# Release scan", "# Another scan"), "r1"),
+                ("a code of it is of another list", FILE.replace('"code": "row-lost"', '"code": "value-changed"'), "77-1"),
+                ("a word of it is in no list", FILE.replace('"actual": "refusal"', '"actual": "refused"'), "77-1"),
+                ("a key of a row of it is of no row", FILE.replace('"param": "nameFilter"', '"parameter": "nameFilter"'), "77-1"),
+                ("a number of it is none", FILE.replace('"lost": 1', '"lost": "one"'), "77-1"),
+                ("its coverage lacks a class", CLEAN.replace('"unobserved": 0, ', ""), "r1"),
+                ("its scan has a key of no scan", CLEAN.replace('"attempts": 2', '"attempts": 2, "time": "now"'), "r1"),
                 ("it is not text", b"\xff\xfe\x00", "r1")):
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "result.yaml"

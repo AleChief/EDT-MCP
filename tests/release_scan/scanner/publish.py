@@ -135,7 +135,7 @@ def write(file: Path, said: str) -> None:
 def read(file: Path, run: object = None) -> dict | None:
     """The document of a result file: `scan`, every list and `coverage`. None for a file that is no result to go by:
     there is none, it was cut short (its last line says it is whole), it is of another run than `run`, its result is
-    not a word of RESULTS, or it holds a line that this module does not write."""
+    not a word of RESULTS, or it holds a line, a key or a word that this module does not write."""
     try:
         lines = Path(file).read_text(encoding="utf-8").split("\n")
         if lines[0] != FIRST or lines[-2:] != [LAST, ""]:
@@ -155,11 +155,27 @@ def read(file: Path, run: object = None) -> dict | None:
             rows = None if value else found[name]
     except (OSError, ValueError, LookupError):
         return None
-    shaped = list(found) == ["scan", *LISTS, "coverage"] and isinstance(found["scan"], dict) and isinstance(found["coverage"], dict) and \
-        all(isinstance(found[name], list) and all(isinstance(row, dict) for row in found[name]) for name in LISTS)
-    if not shaped or found["scan"].get("result") not in RESULTS or run is not None and found["scan"].get("run") != run:
+    if list(found) != ["scan", *LISTS, "coverage"] or not isinstance(found["scan"], dict) or not all(isinstance(found[name], list) for name in LISTS):
+        return None
+    if not all(_written(name, row) for name in LISTS for row in found[name]) or not _counted(found["coverage"], COVERAGE, COVERAGE):
+        return None
+    told = found["scan"]
+    if set(told) - set(SCAN) or told.get("result") not in RESULTS or told.get("baseline", BASELINES[0]) not in BASELINES or run is not None and told.get("run") != run:
         return None
     return found
+
+
+def _written(name: str, row: object) -> bool:
+    """Whether a row that was read is one this module writes under this list: its keys, its code and its words."""
+    if not isinstance(row, dict) or set(row) - set(KEYS[name]) or row.get("change" if name == "contract_changes" else "code") not in IN[name]:
+        return False
+    return all(type(row.get(key, "")) is str for key in ("id", "tool", "param", "pointer", "field", "signature")) and _counted(row, (), ("count", "lost", "added")) and \
+        all(row[key] in allowed for key, allowed in (("expected", OUTCOMES + STARTS + TYPES), ("actual", OUTCOMES + STARTS + TYPES), ("side", SIDES), ("reason", REASONS), ("part", PARTS)) if key in row)
+
+
+def _counted(found: object, needed: tuple, numbers: tuple) -> bool:
+    """Whether what was read has the numbers it must have, and a number wherever it may have one."""
+    return isinstance(found, dict) and set(needed) <= set(found) and all(type(found[key]) is int and found[key] >= 0 for key in numbers if key in found)
 
 
 def _json(value: object) -> str:
