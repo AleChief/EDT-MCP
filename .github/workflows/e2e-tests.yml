@@ -982,7 +982,8 @@ jobs:
           if-no-files-found: error
 
       # Digests, names that have the form of a name, and counts only (scanner/record.py, scanner/contract.py): the
-      # pull requests on top of this commit compare with it.
+      # pull requests on top of this commit compare with it. Kept for two weeks: a pull request on an older commit
+      # scans the master build itself.
       - name: Keep the observation of the master build
         id: keep
         if: always() && github.event_name != 'pull_request'
@@ -992,6 +993,7 @@ jobs:
           name: release-scan-baseline
           path: release-scan-baseline/observation.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Tell about a missing upload
         if: always() && (steps.upload.outcome == 'failure' || steps.keep.outcome == 'failure')

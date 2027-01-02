@@ -88,6 +88,8 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(["${{ env.RESULT }}", *(["release-scan-baseline/observation.json"] if name == GATE else [])], paths)
                 self.assertNotIn("--evidence", job(name), "what the attempts wrote stays on the machine: it is not filtered")
                 self.assertNotIn("secrets.", job(name))
+        kept = next(step for step in steps(GATE) if "name: release-scan-baseline" in step)
+        self.assertRegex(kept, r"(?m)^          retention-days: 14$", "a pull request compares with it for two weeks; after that the master build is scanned")
 
     def test_the_rights_of_a_job_and_the_one_step_that_holds_its_token(self):
         self.assertRegex(job(GATE), r"(?m)^    permissions:\n      contents: read\n      actions: read.*\n(?!      )")

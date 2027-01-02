@@ -62,7 +62,7 @@ kept observation cannot be used, the base build is scanned instead.
   the shards, on the same plugin build and the same cached EDT base. It compares the build of the merge commit with
   the `master` commit the pull request is merged onto.
 - **On a push to `master`.** The same job keeps the observation for those pull requests (artifact
-  `release-scan-baseline`).
+  `release-scan-baseline`, for 14 days).
 - **By hand, while a release is being prepared.** The *Release scan* workflow, *Run workflow*
   (`.github/workflows/release-scan.yml`). Both builds are named: a release (`X.Y.Z`) or `master`.
 
