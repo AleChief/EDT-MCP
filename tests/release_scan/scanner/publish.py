@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanner import disk
 from scanner.canon import EACH, canon, digest, path, pointer
 from scanner.contract import NAME, properties
 
@@ -128,7 +129,7 @@ def write(file: Path, said: str) -> None:
     """Puts the file in the place of the one before it at once: a reader never finds a part of it."""
     file.parent.mkdir(parents=True, exist_ok=True)
     draft = file.with_name(file.name + ".part")
-    draft.write_bytes(said.encode("utf-8"))  # as it is said: no line end is rewritten
+    disk.put(draft, said.encode("utf-8"))  # as it is said: no line end is rewritten; not through a link either
     os.replace(draft, file)
 
 
