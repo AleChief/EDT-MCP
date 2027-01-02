@@ -9,14 +9,32 @@ import socket
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import scan
 from scanner import collect
-from stand import FAKE, LIMITS, Stand, build, needs_launcher
+from stand import FAKE, LIMITS, Stand, build, link, linked, needs_launcher
 
 BUSY = ["not_checked: workspace-busy"]
 SOON = dataclasses.replace(LIMITS, free=0.3)  # a test of a place that stays taken waits this long
+LINKS = (("a link stands in the place of the folder", True), ("a link to nothing stands in the place of the folder", False))
+
+
+def a_link(stand: Stand, there: bool) -> tuple:
+    """Puts a link in the place of the folder of the attempts: (that place, what the link leads to), or nothing where
+    no link can be made. The link leads to a folder, and to nothing when `there` is false."""
+    place, behind = stand.box, stand.root / "elsewhere"
+    if there:
+        behind.mkdir()
+    return (place, behind) if link(behind, place) else ()
+
+
+def not_followed(case: unittest.TestCase, stand: Stand, place: Path, behind: Path, there: bool) -> None:
+    """Each of the three ways a link in the place of the folder can go wrong, told apart."""
+    case.assertEqual(place, stand.box, "the scan takes what the link leads to for its folder")
+    case.assertTrue(linked(place), "the link was removed from the place of the folder")
+    case.assertEqual([] if there else None, os.listdir(behind) if behind.exists() else None, "something was made or put behind the link")
 
 
 class Holder:
@@ -64,6 +82,26 @@ class ThePlaceOfAScan(unittest.TestCase):
             port = collect.identity(FAKE, None, one.root / "probes.json", collect.Place(one.place.box, other.place.port))
             self.assertEqual(["machine"], [name for name in collect.IDENTITY if port[name] != made[0][name]], "the port alone")
 
+    def test_a_link_in_the_place_of_the_folder_is_not_followed(self):
+        for name, there in LINKS:
+            with self.subTest(name), Stand() as stand, unittest.mock.patch.object(collect, "listening", lambda port: False):
+                place, behind = a_link(stand, there) or self.skipTest("this system lets no link be made")
+                self.assertFalse(collect.free(SOON, 1, stand.place), "a link is something in the place of the folder")
+                with self.assertRaises(FileExistsError):
+                    collect.take(stand.place)
+                collect.leave(stand.box)
+                not_followed(self, stand, place, behind, there)
+
+    def test_a_folder_in_the_place_of_the_one_the_scan_made_is_not_removed(self):
+        with Stand() as stand, unittest.mock.patch.object(collect, "listening", lambda port: False):
+            box = collect.take(stand.place)
+            box.rename(stand.root / "taken-away")  # another process took the folder of the attempt away and put its own there
+            box.mkdir()
+            (box / "theirs.txt").write_text("not of this scan", encoding="utf-8")
+            collect.leave(box)
+            self.assertFalse(collect.free(SOON, 1, stand.place), "the place is taken")
+            self.assertEqual("not of this scan", (box / "theirs.txt").read_text(encoding="utf-8"), "a folder the scan did not make was removed")
+
 
 @needs_launcher
 class TheBoxAndThePort(unittest.TestCase):
@@ -86,16 +124,14 @@ class TheBoxAndThePort(unittest.TestCase):
             self.assertEqual([], run.journal("head", "start"), "no EDT was started, on this port or on another")
             self.assertGreater(holder.asked, 1, "the scan waited and asked again")
             self.assertFalse(os.path.lexists(stand.box))
-        with self.subTest("a link stands in the place of the folder"), Stand() as stand:
-            (stand.root / "elsewhere").mkdir()
-            try:
-                os.symlink(stand.root / "elsewhere", stand.box, target_is_directory=True)
-            except OSError:
-                self.skipTest("this system lets no link be made; the rows before this one passed")
-            run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
-            self.assertEqual((3, "incomplete", BUSY), (run.code, run.result, run.lines))
-            self.assertEqual([], run.journal("head", "start"))
-            self.assertTrue(os.path.islink(stand.box) and not os.listdir(stand.root / "elsewhere"), "the link is there and nothing was put behind it")
+        for name, there in LINKS:
+            with self.subTest(name), Stand() as stand:
+                place, behind = a_link(stand, there) or self.skipTest("this system lets no link be made; the rows before this one passed")
+                run = stand.scan(build(), None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee", limits=SOON)
+                self.assertEqual((3, "incomplete", BUSY), (run.code, run.result, run.lines))
+                self.assertEqual([], run.journal("head", "start") + run.journal("head", "initialize-only"), "no EDT was started")
+                not_followed(self, stand, place, behind, there)
+                self.assertFalse((stand.root / "kept.json").exists())
 
     def test_every_attempt_has_the_same_folder_and_port(self):
         with Stand() as stand:

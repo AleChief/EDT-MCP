@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,25 @@ def runnable() -> bool:
 
 
 needs_launcher = unittest.skipUnless(runnable(), "the fake launcher is a script: it starts as a program on Linux and macOS only")
+
+
+def link(target: Path, place: Path) -> bool:
+    """Puts a link to `target` in `place`, whether or not anything is there to lead to; False where none can be made.
+    Windows asks a privilege for a symbolic link and none for a junction, its link to a folder."""
+    try:
+        os.symlink(target, place, target_is_directory=not target.is_file())
+    except OSError:
+        return os.name == "nt" and not target.is_file() and subprocess.run(["cmd", "/c", "mklink", "/J", str(place), str(target)], capture_output=True).returncode == 0
+    return True
+
+
+def linked(path: Path) -> bool:
+    """Whether a link stands here, a junction too."""
+    try:
+        os.readlink(path)
+    except OSError:
+        return False
+    return True
 
 
 def tool(name: str, reads: bool = True, **more: object) -> dict:

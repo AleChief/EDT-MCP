@@ -4,7 +4,8 @@ own, and what that process left as one observation.
 The folder, the port and the profile of tools are the same in every attempt of every scan, so an answer that names one
 of them does not differ between two builds for that reason. Attempts therefore come strictly one after another: the
 folder is made anew for each, and a folder or a port that another process holds stops the scan. Nothing is removed
-that this process did not make, and no free port is looked for. Only a test gives a scan another folder and port.
+that this process did not make, a link in the place of the folder is not followed, and no free port is looked for.
+Only a test gives a scan another folder and port.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from scanner import fixture
+from scanner import disk, fixture
 from scanner.canon import digest
 from scanner.edt import PORT, Edt, NoLauncher, NoServer, build_of, bundles_of, java_of, listening, stop_tree
 from scanner.limits import Limits
@@ -38,7 +39,7 @@ STARTS = {"tools": "tools-list-failed", "own": "server-not-started", "load": "fi
 # Not failures of a build: the scan itself cannot go on, and such an attempt is not repeated.
 STOPS = ("not-our-server", "call-not-read-only", "workspace-busy", "scanner-failed", "time-budget")
 IDENTITY = ("scanner", "edt", "bundles", "java", "machine", "image")
-_OURS: set = set()  # the folders this process made and has not removed yet
+_OURS: dict = {}  # the folders this process made and has not removed yet, each with what tells it from another in its place
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,10 @@ class Place:
 
     @property
     def box(self) -> Path:
-        return Path(tempfile.gettempdir()).resolve() / BOX if self.folder is None else Path(self.folder).resolve()  # type: ignore[arg-type]
+        """The folder by its name in the folder that holds it. Only the way to that one is resolved: a link in the
+        place of the folder itself is something that stands there, and what it leads to is not the folder."""
+        named = Path(tempfile.gettempdir()) / BOX if self.folder is None else Path(self.folder)  # type: ignore[arg-type]
+        return named.parent.resolve() / named.name
 
 
 def free(limits: Limits, left: float, place: Place = Place()) -> bool:
@@ -87,18 +91,20 @@ def free(limits: Limits, left: float, place: Place = Place()) -> bool:
 
 
 def take(place: Place = Place()) -> Path:
-    """Makes the folder of an attempt; FileExistsError when something stands in its place."""
+    """Makes the folder of an attempt; FileExistsError when something stands in its place, a link too."""
     box = place.box
     os.mkdir(box, 0o700)
-    _OURS.add(box)
+    _OURS[box] = disk.folder(box)
     return box
 
 
 def leave(box: Path) -> None:
-    if not os.path.islink(box):
+    """Removes the folder this process made for an attempt. What stands in its place and is not that folder, a link
+    or a folder of another process, is left as it is."""
+    if _OURS.get(box) is not None and disk.folder(box) == _OURS[box]:
         shutil.rmtree(box, ignore_errors=True)
     if not os.path.lexists(box):
-        _OURS.discard(box)
+        _OURS.pop(box, None)
 
 
 def scanner_id(probes: Path) -> str:
