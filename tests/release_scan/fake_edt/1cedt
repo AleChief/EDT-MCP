@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""A stand-in for the launcher of 1C:EDT, for the tests of the release scan. It is started by the code of the scan as
+the real one is, in one of three ways:
+
+    the p2 director   copies scenario.json from the p2 folder of the build into the copy of EDT being installed
+    -initialize       ends at once, with the code the scenario names under "warmup": a code for every such start, or
+                      a list with one for the first, the second and so on; 0 when it names none
+    a start           serves /health and the MCP endpoint on EDT_MCP_PORT and answers as the scenario says
+
+scenario.json is what a build does. Beside its own keys it may hold "attempts": {"2": {...}}, whose keys replace the
+others in that start of this copy of EDT, counted from 1 ("calls" are merged tool by tool):
+
+    tools     entries of tools/list, added to the tools every build has; an entry with the name of one replaces it
+    pages     how many pages tools/list is sent in
+    start     "die": the start ends at once; "hang": it never answers on /health
+    list      "error": tools/list is answered with an error
+    own       "silent": the line a caller asks for is not written to the log
+    load      "refuse": the import of a project is refused
+    ready     false: an imported project never reads ready
+    settle    "never": every reading of the problems differs from the one before it
+    calls     what a tools/call of a tool does: {"result": {...}} or {"error": {...}}, or "does": "hang" (no answer),
+              "drop" (the connection is closed), "die" (the process ends), "not-json"; beside it "writes": a file
+              under the workspace, "logs": the message of an error entry of the log, and "then": "die" (the
+              process ends once the call is answered). "first": {...} is what the first call of the tool in a start
+              does instead.
+
+journal.jsonl in the copy of EDT has a line for every start and for every request, for a test to read.
+"""
+
+import http.server
+import json
+import os
+import shutil
+import socket
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parent
+PLUGIN = "com.ditrix.edt.mcp.server"
+READS = {"readOnlyHint": True}
+PROJECT = {"type": "object", "properties": {"projectName": {"type": "string"}, "format": {"type": "string"}}}
+TOOLS = [
+    {"name": "list_projects", "annotations": READS, "inputSchema": PROJECT},
+    {"name": "get_project_errors", "annotations": READS, "inputSchema": PROJECT},
+    {"name": "get_problem_summary", "annotations": READS, "inputSchema": PROJECT},
+    {"name": "import_configuration_from_xml", "annotations": {"readOnlyHint": False}, "inputSchema": {"type": "object"}},
+]
+
+
+def value(args, name):
+    return args[args.index(name) + 1]
+
+
+def journal(**fact):
+    with open(HOME / "journal.jsonl", "a", encoding="utf-8") as out:
+        out.write(json.dumps(fact) + "\n")
+
+
+def journaled():
+    try:
+        return [json.loads(line) for line in (HOME / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
+    except OSError:
+        return []
+
+
+def scenario():
+    try:
+        return json.loads((HOME / "scenario.json").read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
+def text(said, **more):
+    return {"content": [{"type": "text", "text": said}], "isError": False, **more}
+
+
+def logged(workspace, severity, message):
+    """An entry of the log of the workspace, as Equinox writes it."""
+    log = workspace / ".metadata" / ".log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as out:
+        out.write("!ENTRY %s %d 0 %s.000\n!MESSAGE %s\n\n" % (PLUGIN, severity, time.strftime("%Y-%m-%d %H:%M:%S"), message))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.send(200 if self.path == "/health" else 404, b"ok")
+
+    def do_POST(self):
+        message = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        method, params, plan = message.get("method"), message.get("params") or {}, self.server.plan
+        if "id" not in message:
+            return self.send(202)
+        if method == "initialize":
+            journal(kind="initialize", id=message["id"])
+            return self.answer(message, {"protocolVersion": params.get("protocolVersion"), "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}})
+        if method == "tools/list":
+            journal(kind="list")
+            if plan.get("list") == "error":
+                return self.answer(message, error={"code": -32603, "message": "Internal error"})
+            listed = {tool["name"]: tool for tool in TOOLS + plan.get("tools", [])}
+            pages = max(1, plan.get("pages", 1))
+            page, size = int(params.get("cursor", 0)), -(-len(listed) // pages)
+            more = {"nextCursor": str(page + 1)} if (page + 1) * size < len(listed) else {}
+            return self.answer(message, {"tools": list(listed.values())[page * size:(page + 1) * size], **more})
+        if method == "tools/call":
+            journal(kind="call", tool=params.get("name"), arguments=params.get("arguments"))
+            return self.call(message, params.get("name"), params.get("arguments") or {})
+        return self.answer(message, error={"code": -32601, "message": "Method not found"})
+
+    def answer(self, message, result=None, error=None):
+        body = {"jsonrpc": "2.0", "id": message["id"], **({"error": error} if error is not None else {"result": result})}
+        self.send(200, json.dumps(body).encode("utf-8"))
+
+    def call(self, message, tool, arguments):
+        server = self.server
+        plan, workspace, projects = server.plan, server.workspace, server.projects
+        does = plan.get("calls", {}).get(tool)
+        if does is not None:
+            server.called[tool] = server.called.get(tool, 0) + 1
+            return self.act(message, does["first"] if "first" in does and server.called[tool] == 1 else does)
+        project = arguments.get("projectName")
+        if tool == "list_projects":
+            listed = [{"name": name, "state": "ready" if plan.get("ready", True) else "building"} for name in projects]
+            return self.answer(message, text("%d projects" % len(listed), structuredContent={"projects": listed}))
+        if tool == "import_configuration_from_xml":
+            if plan.get("load") == "refuse":
+                return self.answer(message, text("Cannot import", isError=True))
+            (workspace / project).mkdir(parents=True, exist_ok=True)
+            (workspace / project / ".project").write_text(project, encoding="utf-8")
+            projects.append(project)
+            return self.answer(message, text("Imported", structuredContent={"success": True}))
+        if tool in ("get_project_errors", "get_problem_summary"):
+            if project not in projects:
+                if plan.get("own") != "silent":
+                    logged(workspace, 2, "Failed tools/call: %s - Project not found: %s" % (tool, project))
+                return self.answer(message, text("Project not found: %s" % project, isError=True))
+            server.readings += plan.get("settle") == "never"
+            return self.answer(message, text("**Found:** %d" % server.readings))
+        return self.answer(message, error={"code": -32602, "message": "Unknown tool"})
+
+    def act(self, message, does):
+        workspace = self.server.workspace
+        if "writes" in does:
+            (workspace / does["writes"]).parent.mkdir(parents=True, exist_ok=True)
+            (workspace / does["writes"]).write_text("written", encoding="utf-8")
+        if "logs" in does:
+            logged(workspace, 4, does["logs"])
+        how = does.get("does")
+        if how == "hang":
+            time.sleep(3600)
+        if how == "die":
+            os._exit(3)
+        if how == "drop":
+            self.close_connection = True
+            return self.connection.shutdown(socket.SHUT_RDWR)
+        if how == "not-json":
+            return self.send(200, b"not json")
+        self.answer(message, does.get("result", text("ok")), does.get("error"))
+        if does.get("then") == "die":
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)  # the answer is sent before the process goes
+            time.sleep(0.05)
+            os._exit(3)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def install(args):
+    site = urllib.parse.urlparse(value(args, "-repository").split(",")[0])
+    shutil.copy(Path(urllib.request.url2pathname(site.path)) / "scenario.json", Path(value(args, "-destination")) / "scenario.json")
+    return 0
+
+
+def start(args):
+    number = 1 + sum(fact["kind"] == "start" for fact in journaled())
+    told = scenario()
+    turn = told.get("attempts", {}).get(str(number), {})
+    plan = {**told, **turn, "calls": {**told.get("calls", {}), **turn.get("calls", {})}}
+    port = os.environ.get("EDT_MCP_PORT")
+    journal(kind="start", attempt=number, data=value(args, "-data"), port=port, pid=os.getpid(),
+            consent="EDT_MCP_DESTRUCTIVE_CONSENT" in os.environ, token=any(name in os.environ for name in ("GH_TOKEN", "GITHUB_TOKEN")))
+    if plan.get("start") == "die":
+        return 1
+    if plan.get("start") == "hang":
+        time.sleep(3600)
+    server = Server(("127.0.0.1", int(port)), Handler)
+    server.plan, server.workspace, server.projects, server.called, server.readings = plan, Path(value(args, "-data")), [], {}, 0
+    server.serve_forever()
+    return 0
+
+
+def main(args):
+    if "org.eclipse.equinox.p2.director" in args:
+        return install(args)
+    if "-initialize" in args:
+        codes = scenario().get("warmup", 0)
+        number = sum(fact["kind"] == "initialize-only" for fact in journaled())
+        journal(kind="initialize-only", data=value(args, "-data"))
+        return (codes[number] if number < len(codes) else 0) if isinstance(codes, list) else codes
+    return start(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

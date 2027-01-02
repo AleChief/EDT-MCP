@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Release scan: what a build of the plugin changed compared with another one, in a real EDT.
+
+  python scan.py --edt DIR --head ./pr-p2 --base ./master-p2            a build against another build
+  python scan.py --edt DIR --head 2.34.1 --base 2.33.1                  a release against a release
+  python scan.py --edt DIR --head ./master-p2 --record master.json      keep what a build answers, to compare with later
+  python scan.py --edt DIR --head ./pr-p2 --saved-base master.json --base ./master-p2
+                                                                        compare with what was kept
+
+A build is a version of a published release, a p2 folder or a zip.
+
+Each build is observed in attempts: a new EDT on a new workspace, every probe of the catalogue asked once. An attempt
+that fails is repeated once, and only a complete attempt is compared. What differs between the base and the new build
+is reported only when a second observation of each shows the same: base, build, base, build. The kept observation of
+the base stands for its first observation when it was made the same way; the base is observed again only to confirm.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NoReturn
+
+if sys.version_info < (3, 9):
+    sys.exit("Python 3.9 or newer is required.")
+
+from scanner import catalogue, collect, compare, contract, record, release
+from scanner.canon import canon
+from scanner.edt import NoLauncher
+from scanner.limits import Limits
+
+HERE = Path(__file__).resolve().parent
+LISTS = ("broken", "lost_fields", "contract_changes", "not_checked", "not_assessed")
+CLASSES = ("data", "outcome_only", "unobserved", "not_offered", "not_compared")
+EXIT = {"clean": 0, "recorded": 0, "problems": 1, "incomplete": 3}
+PLENTY = 1.5  # an attempt is not begun with less of the budget left than this many of the longest attempt so far
+
+
+class Stopped(Exception):
+    """The scan cannot go on; the argument is the code the result names the reason by. Not a failure of a build."""
+
+
+@dataclass(frozen=True)
+class Seen:
+    """One observation of a side: what its complete attempt left. Without one, `observation` is None and `reason`
+    says why: the word of the repeat that failed too, or the code of what stopped the scan. `failed` are the attempts
+    that failed on the way: one when its repeat was complete, two when it was not."""
+
+    observation: object = None
+    failed: tuple = ()
+    reason: str = ""
+
+
+def differences(base: dict, head: dict, planned: list) -> tuple:
+    """(rows by list, coverage) of two observations: the contract, every probe of the catalogue, $files and $log.
+    A row of a probe has its `id` and `tool`; a pseudo-probe is its own tool."""
+    rows: dict = {name: [] for name in LISTS}
+    counted = dict.fromkeys(CLASSES, 0)
+    _add(rows, contract.compare(base["tools"], head["tools"]))
+    for probe in planned:
+        early = [side for side, seen in (("base", base), ("head", head)) if probe.id in seen["unready"]]
+        if early:  # an answer the server gave before it was ready is no observation: nothing to compare here
+            rows["not_checked"].append({"code": "server-not-ready", "side": early[0], "tool": probe.tool, "id": probe.id})
+            counted["not_compared"] += 1
+            continue
+        found = compare.probe(base["probes"][probe.id], head["probes"][probe.id])
+        counted[found.coverage] += 1
+        _add(rows, found, probe.id, probe.tool)
+    _add(rows, compare.files(base["files"], head["files"]), "$files", "$files")
+    _add(rows, compare.log(base["log"], head["log"]), "$log", "$log")
+    return rows, {"probes": len(planned), **counted}
+
+
+def _add(rows: dict, found: compare.Difference, place: str = "", tool: str = "") -> None:
+    for name in ("broken", "lost_fields", "contract_changes", "not_assessed"):
+        rows[name] += [{**row, **({"id": place, "tool": tool} if place else {})} for row in getattr(found, name)]
+
+
+def candidates(rows: dict) -> list:
+    """The places whose difference is to be confirmed: every probe and pseudo-probe with a row that says the new
+    build broke or lost something. A row of the contract and a row under not_assessed are never confirmed."""
+    return sorted({row["id"] for name in ("broken", "lost_fields") for row in rows[name]})
+
+
+def mark(seen: dict, place: str) -> object:
+    """What two observations are the same by in one place: the digest of what is compared there. None for a probe
+    the server was not ready for."""
+    if place in ("$files", "$log"):
+        return seen[place[1:]]["fc"]
+    return seen["probes"][place]["fc"] if place in seen["probes"] else None
+
+
+def outcome(seen: dict, place: str) -> object:
+    """How the call of a place ended in an observation, `started` for $start. None where it has nothing to set a
+    failure against: the probe was not offered, or the server was not ready for it."""
+    if place == "$start":
+        return "started"
+    made = seen["probes"].get(place)
+    return None if made is None or made["outcome"] == record.NOT_OFFERED else made["outcome"]
+
+
+def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen) -> object:
+    """For a place whose difference between `base` and `head` is to be confirmed by a second observation of each: the
+    row that says why it is not, by the first line that fits, or None when it is.
+
+        the base or the build has no second observation    not-confirmed, with the side and the reason
+        the base differs from itself                        unstable-on-base
+        the build differs from itself                       not-repeated
+
+    The same place in two observations means the same digest there, so a confirmed difference is the very same one."""
+    for side, seen in (("base", again), ("head", repeat)):
+        if seen.observation is None:
+            return {"code": "not-confirmed", "side": side, "reason": seen.reason}
+        if mark(seen.observation, place) is None:
+            return {"code": "not-confirmed", "side": side, "reason": "server-not-ready"}
+    if mark(base, place) != mark(again.observation, place):
+        return {"code": "unstable-on-base"}
+    return {"code": "not-repeated"} if mark(head, place) != mark(repeat.observation, place) else None
+
+
+def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
+    """The same for a place on which the build failed twice in the same way: its two failures are the same by what
+    they are, and the base is the same as itself when its call there ended the same way."""
+    if again.observation is None:
+        return {"code": "not-confirmed", "side": "base", "reason": again.reason}
+    return {"code": "unstable-on-base"} if outcome(base, place) != outcome(again.observation, place) else None
+
+
+def confirmed(rows: dict, base: dict, head: dict, again: Seen, repeat: Seen) -> dict:
+    """The rows of a comparison once its candidates were observed again: a candidate that is not confirmed has one row
+    under not_checked in place of its rows under broken and lost_fields. No other row is touched."""
+    rows = {name: list(found) for name, found in rows.items()}
+    for place in candidates(rows):
+        row = unconfirmed(place, base, head, again, repeat)
+        if row is not None:
+            tool = next(found["tool"] for name in ("broken", "lost_fields") for found in rows[name] if found["id"] == place)
+            rows["not_checked"].append({**row, "tool": tool, "id": place})
+            for name in ("broken", "lost_fields"):
+                rows[name] = [found for found in rows[name] if found["id"] != place]
+    return rows
+
+
+def repeated(base: dict, failed: tuple) -> object:
+    """For a build without a complete attempt: how the call of the base ended in the place where the build failed
+    twice, when it failed there twice with the same word and the base has something to set that against. Else None:
+    two failures that are not the same are no difference to confirm."""
+    if len(failed) != 2 or (failed[0].word, failed[0].id) != (failed[1].word, failed[1].id):
+        return None
+    return outcome(base, failed[0].id)
+
+
+def failing(base: dict, failed: tuple, again: Seen) -> tuple:
+    """(the list, the row) for a build that fails twice in one place where the base answered, once the base was
+    observed again: the build broke that call, or why that is not confirmed."""
+    place = failed[0]
+    row = unconfirmed_failure(place.id, base, again)
+    if row is not None:
+        return "not_checked", {**row, "tool": place.tool, "id": place.id}
+    return "broken", {"id": place.id, "tool": place.tool, "code": "outcome-changed", "expected": outcome(base, place.id), "actual": place.word}
+
+
+def verdict(rows: dict, recorded: bool = False) -> str:
+    """The result of a run by its rows. Nothing under not_assessed changes it."""
+    if any(rows[name] for name in ("broken", "lost_fields", "contract_changes")):
+        return "problems"
+    if rows["not_checked"]:
+        return "incomplete"
+    return "recorded" if recorded else "clean"
+
+
+@dataclass
+class Side:
+    name: str
+    build: object  # X.Y.Z, a p2 folder or a zip; None when the run was given no such build
+    home: object = None  # the copy of EDT with the build, once it is installed
+    warm: bool = False
+
+
+class Scan:
+    def __init__(self, args: argparse.Namespace, limits: Limits, clock: object):
+        self.args, self.limits, self.clock = args, limits, clock
+        self.end = clock() + limits.budget  # type: ignore[operator]
+        self.java = args.java.resolve() if args.java else None
+        self.cache = args.cache.resolve()
+        self.sides = {"base": Side("base", args.base), "head": Side("head", args.head)}
+        self.planned: list = []
+        self.wanted: dict = {}
+        self.rows: dict = {name: [] for name in LISTS}
+        self.coverage: object = None
+        self.attempts, self.longest, self.baseline = 0, 0.0, ""
+
+    def write(self, result: str) -> None:
+        """The result, put in the place of the one before it at once."""
+        names = {"base": self.args.head_name, "head": self.args.head_name, "built": self.args.head_name} if self.args.record else \
+            {"base": self.args.base_name, "head": self.args.head_name, "built": self.args.built}
+        told = {**names, "result": result, "run": self.args.run, **({"baseline": self.baseline} if self.baseline else {}), "attempts": self.attempts}
+        coverage = self.coverage or {"probes": len(self.planned), **dict.fromkeys(CLASSES, 0), "not_compared": len(self.planned)}
+        document = {"scan": told, **{name: sorted(self.rows[name], key=canon) for name in LISTS}, "coverage": coverage, "complete": True}
+        self.args.out.parent.mkdir(parents=True, exist_ok=True)
+        draft = self.args.out.with_name(self.args.out.name + ".part")
+        draft.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8", newline="\n")
+        os.replace(draft, self.args.out)
+
+    def left(self) -> float:
+        """What is left of the budget; Stopped when it is not enough for one more attempt."""
+        left = self.end - self.clock()  # type: ignore[operator]
+        if left <= 0 or left < PLENTY * self.longest:
+            raise Stopped("time-budget")
+        return left
+
+    def attempt(self, side: Side, anchor: object) -> collect.Attempt:
+        left = self.left()
+        if side.home is None:
+            site, _ = release.plugin(side.build, self.cache)  # type: ignore[arg-type]
+            side.home = release.with_plugin(self.edt, site, self.cache / f"run-{side.name}", self.java, time.monotonic() + left, self.limits)
+        self.attempts += 1
+        began = self.clock()  # type: ignore[operator]
+        seen = None if side.warm else collect.warm_up(side.home, self.java, self.planned, self.limits, left)
+        if seen is None:
+            side.warm = True
+            evidence = self.args.evidence / f"{self.attempts}-{side.name}" if self.args.evidence else None
+            seen = collect.attempt(side.home, self.java, self.args.probes, self.planned, self.limits, left, anchor, evidence)  # type: ignore[arg-type]
+        took = self.clock() - began  # type: ignore[operator]
+        self.longest = max(self.longest, took)
+        print(f"Attempt {self.attempts}, {side.name}: {seen.status}{' ' + seen.word if seen.word else ''}, {took:.0f} s", flush=True)
+        return seen
+
+    def observe(self, name: str, anchor: object = None) -> Seen:
+        """One observation of a side: an attempt, and one more when it failed. Whatever is not a failure of the build
+        stops the scan: Stopped with its code."""
+        failed: list = []
+        try:
+            while len(failed) < 2:
+                seen = self.attempt(self.sides[name], anchor)
+                if seen.status == "stopped":
+                    raise Stopped(seen.word)
+                if seen.status == "complete":
+                    return Seen(seen.observation, tuple(failed))
+                failed.append(seen)
+        except Stopped:
+            raise
+        except release.Unavailable as unavailable:
+            raise Stopped(str(unavailable)) from None
+        except NoLauncher:
+            raise Stopped("edt-not-given") from None
+        except Exception as error:  # noqa: BLE001 - told by type and place: the text may quote an answer or a path
+            raise Stopped(failure(error)) from None
+        return Seen(None, tuple(failed), failed[-1].word)
+
+    def retried(self, name: str, seen: Seen) -> None:
+        """A failure that was followed by a complete repeat is named, and changes nothing."""
+        if seen.observation is not None:
+            self.rows["not_assessed"] += [{"code": "retried", "side": name, "reason": once.word, "tool": once.tool, "id": once.id} for once in seen.failed]
+
+    def unreached(self, name: str, seen: Seen) -> None:
+        last = seen.failed[-1]
+        self.rows["not_checked"].append({"code": "not-reached", "side": name, "reason": last.word, "tool": last.tool, "count": last.unanswered, "id": last.id})
+
+    def run(self) -> str:
+        self.rows["not_checked"] = [{"code": "not-finished"}]
+        self.write("incomplete")  # stays when the machine or the job goes away
+        self.rows["not_checked"] = []
+        self.planned = catalogue.load(self.args.probes)
+        try:
+            self.edt = self.args.edt.resolve() if self.args.edt else release.base(self.args.edt_version, self.java, self.cache, time.monotonic() + self.left(), self.limits)
+            self.wanted = collect.identity(self.edt, self.java, self.args.probes)
+            recorded = self.record() if self.args.record else self.compare()
+        except release.Unavailable as unavailable:
+            self.rows["not_checked"].append({"code": str(unavailable)})
+            recorded = False
+        except Stopped as stopped:
+            self.rows["not_checked"].append({"code": str(stopped)})
+            recorded = False
+        result = verdict(self.rows, recorded)
+        self.write(result)
+        return result
+
+    def record(self) -> bool:
+        """Keeps the observation of a build for later scans; only a complete attempt is kept."""
+        seen = self.observe("head")
+        self.retried("head", seen)
+        if seen.observation is None:
+            self.unreached("head", seen)
+            return False
+        self.args.record.parent.mkdir(parents=True, exist_ok=True)
+        self.args.record.write_text(json.dumps(collect.kept(seen.observation, self.wanted, self.args.head_name), separators=(",", ":"), sort_keys=True), encoding="utf-8")
+        return True
+
+    def base(self) -> object:
+        """The first observation of the base: the kept one when it can stand for a scan made now, else a scan of the
+        base build. None when the base has no complete observation: nothing is compared then."""
+        if self.args.saved_base:
+            try:
+                saved = json.loads(self.args.saved_base.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                saved = None
+            why = collect.refused(saved, self.wanted, self.args.base_name, self.planned)
+            if not why:
+                self.baseline = "kept"
+                return saved
+            print("The kept observation of the base is not used: " + ", ".join(why), flush=True)
+        if not self.args.base:
+            raise Stopped("baseline-missing")
+        self.baseline = "rescanned"
+        seen = self.observe("base")
+        self.retried("base", seen)
+        if seen.observation is None:
+            self.unreached("base", seen)
+        return seen.observation
+
+    def compare(self) -> bool:
+        base = self.base()
+        if base is None:
+            return False
+        head = self.observe("head", base["tools"])  # type: ignore[index]
+        self.retried("head", head)
+        if head.observation is None:
+            self.unreached("head", head)
+            if repeated(base, head.failed) is not None:  # type: ignore[arg-type]
+                name, row = failing(base, head.failed, self.again())  # type: ignore[arg-type]
+                self.rows[name].append(row)
+            return False
+        rows, self.coverage = differences(base, head.observation, self.planned)  # type: ignore[arg-type]
+        if candidates(rows):
+            again = self.again()
+            repeat = self.again("head", base["tools"]) if again.observation is not None else Seen()  # type: ignore[index]
+            rows = confirmed(rows, base, head.observation, again, repeat)  # type: ignore[arg-type]
+        for name in LISTS:
+            self.rows[name] += rows[name]
+        return False
+
+    def again(self, name: str = "base", anchor: object = None) -> Seen:
+        """A second observation of a side, to confirm with. What stops the scan on the way is named by its row, and
+        the side stays without the observation."""
+        if self.sides[name].build is None:
+            return Seen(reason="baseline-missing")
+        try:
+            seen = self.observe(name, anchor)
+        except Stopped as stopped:
+            self.rows["not_checked"].append({"code": str(stopped)})
+            return Seen(reason=str(stopped))
+        self.retried(name, seen)
+        return seen
+
+
+def failure(error: BaseException) -> str:
+    """Says where the scanner failed, by type and place, and gives the code of that."""
+    frame = traceback.extract_tb(error.__traceback__)[-1]
+    print(f"The scanner failed: {type(error).__name__} at {Path(frame.filename).name}:{frame.lineno}", flush=True)
+    return "scanner-failed"
+
+
+def parsed(argv: list | None) -> argparse.Namespace:
+    ap = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--edt", type=Path, help="folder of the installed 1C:EDT that contains 1cedt; optional on Linux x86_64")
+    ap.add_argument("--edt-version", default="2026.2", metavar="2026.2", help="which EDT to download if --edt is not given")
+    ap.add_argument("--java", type=Path, help="JDK 25 folder; needed only if EDT is built on top of plain Eclipse")
+    ap.add_argument("--head", required=True, metavar="BUILD", help="the build under test: X.Y.Z, a p2 folder or a zip")
+    ap.add_argument("--base", metavar="BUILD", help="the build to compare with")
+    ap.add_argument("--saved-base", type=Path, metavar="FILE", help="an observation written by --record; --base is scanned when it cannot be used, and to confirm a difference")
+    ap.add_argument("--record", type=Path, metavar="FILE", help="compare nothing, keep the observation of --head in this file")
+    ap.add_argument("--head-name", default="", help="the commit or the version of the build under test")
+    ap.add_argument("--base-name", default="", help="the commit or the version of the build to compare with; a kept observation must be of it")
+    ap.add_argument("--built", default="", help="the commit the build under test was made of, when it is not --head-name")
+    ap.add_argument("--run", default="", help="an identifier the result repeats, so that a result of another run is not taken for this one")
+    ap.add_argument("--probes", type=Path, default=catalogue.FILE, metavar="FILE", help="the catalogue of probes")
+    ap.add_argument("--out", type=Path, default=HERE / "results" / "result.json", help="the result")
+    ap.add_argument("--evidence", type=Path, metavar="DIR", help="keep what each attempt wrote here, for this machine only: it is not filtered")
+    ap.add_argument("--cache", type=Path, default=HERE / "cache", help="folder for downloads and copies of EDT")
+    ap.add_argument("--budget", type=float, metavar="SECONDS", help="time for all attempts")
+    args = ap.parse_args(argv)
+    if not (args.record or args.base or args.saved_base):
+        ap.error("nothing to compare with: give --base or --saved-base, or --record to keep the observation")
+    return args
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:  # argparse ends with 2, which no result of a scan uses
+        self.print_usage(sys.stderr)
+        self.exit(4, f"{self.prog}: error: {message}\n")
+
+
+def main(argv: list | None = None, limits: Limits = Limits(), *, clock: object = time.monotonic) -> int:
+    """Runs a scan and returns its exit code: 0 clean or recorded, 1 problems, 3 incomplete, 4 the scanner failed.
+
+    `limits` are the waits of the run; `clock` tells the time the budget is counted in."""
+    args = parsed(argv)
+    if args.budget is not None:
+        limits = dataclasses.replace(limits, budget=args.budget)
+    scan = Scan(args, limits, clock)
+    try:
+        result = scan.run()
+    except Exception as error:  # noqa: BLE001 - see failure()
+        scan.rows = {**{name: [] for name in LISTS}, "not_checked": [{"code": failure(error)}]}
+        scan.coverage = None
+        scan.write("incomplete")
+        return 4
+    print(f"Result: {result}", flush=True)
+    return 4 if any(row["code"] == "scanner-failed" for row in scan.rows["not_checked"]) else EXIT[result]
+
+
+if __name__ == "__main__":
+    import signal
+
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # otherwise EDT keeps running
+    sys.exit(main())
