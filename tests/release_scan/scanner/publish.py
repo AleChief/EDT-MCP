@@ -128,7 +128,7 @@ def write(file: Path, said: str) -> None:
     """Puts the file in the place of the one before it at once: a reader never finds a part of it."""
     file.parent.mkdir(parents=True, exist_ok=True)
     draft = file.with_name(file.name + ".part")
-    draft.write_text(said, encoding="utf-8", newline="\n")
+    draft.write_bytes(said.encode("utf-8"))  # as it is said: no line end is rewritten
     os.replace(draft, file)
 
 

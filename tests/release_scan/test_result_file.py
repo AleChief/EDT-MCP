@@ -230,6 +230,17 @@ class TheResultFile(unittest.TestCase):
             self.assertEqual(("incomplete", [{"code": "not-finished"}], 3, 3), (read["scan"]["result"], read["not_checked"], read["coverage"]["probes"], read["coverage"]["not_compared"]))
             self.assertEqual(("c0ffee", "c0ffee", "c0ffee"), tuple(read["scan"][name] for name in ("base", "head", "built")), "a build that is kept is named by its commit")
 
+    def test_a_result_is_written_by_the_oldest_python_the_scan_runs_on(self):
+        def write_text(path: Path, data: str, encoding: object = None, errors: object = None) -> None:  # Path.write_text of Python 3.9: `newline` came with 3.10
+            with open(path, "w", encoding=encoding, errors=errors) as out:  # type: ignore[call-overload]
+                out.write(data)
+
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(Path, "write_text", write_text):
+            file = Path(folder) / "result.yaml"
+            publish.write(file, FILE)
+            self.assertEqual(FILE.encode(), file.read_bytes(), "the same bytes on every system: no line end is rewritten")
+            self.assertEqual(["result.yaml"], os.listdir(folder), "and nothing beside the file")
+
     def test_a_wrong_option(self):
         # (what is wrong, the options)
         for name, options in (

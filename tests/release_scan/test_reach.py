@@ -174,7 +174,7 @@ class Reach(unittest.TestCase):
         self.assertTrue(example, "the README shows a result")
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "result.yaml"
-            file.write_text(example[1], encoding="utf-8", newline="\n")  # type: ignore[index]
+            file.write_bytes(example[1].encode("utf-8"))  # type: ignore[index]
             read = publish.read(file)
         self.assertIsNotNone(read, "the scan reads the example as a result of its own")
         self.assertEqual(sum(read["coverage"][name] for name in publish.COVERAGE[1:]), read["coverage"]["probes"])  # type: ignore[index]
