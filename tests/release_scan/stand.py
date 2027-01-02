@@ -16,6 +16,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -23,7 +24,7 @@ import unittest
 from pathlib import Path
 
 import scan
-from scanner import collect
+from scanner import collect, publish
 from scanner.canon import digest, pointer
 from scanner.edt import NoLauncher, launcher
 from scanner.limits import Limits
@@ -35,6 +36,7 @@ LIMITS = Limits(start=30, own=5, ready=10, settle=10, call=10, building=1, stall
 PROBES = [{"id": "alpha.count", "tool": "alpha", "args": {}}, {"id": "beta.named", "tool": "beta", "args": {"name": "x"}}, {"id": "gamma.all", "tool": "gamma", "args": {}}]
 KEYS = ("code", "side", "reason", "expected", "actual", "tool", "param", "change", "part", "count", "id")
 NAMES = {digest(name): name for name in ("n", "rows", "id")}
+UNNAMED = re.compile(r"~([0-9a-f]{16})")  # a key of an answer as a result writes it when nothing names the key
 
 
 def runnable() -> bool:
@@ -67,12 +69,15 @@ def build(*turns: dict, **said: object) -> dict:
 
 
 def lines(document: dict) -> list:
-    """The rows of a result as lines: the list, then what the row says, in one order."""
+    """The rows as lines: the list, then what the row says, in one order. The rows are those of a result that was
+    read, or the ones the scan makes; a key of an answer is spelled by NAMES either way."""
     found = []
     for name in scan.LISTS:
         for row in document[name]:
             words = [str(row[key]) for key in KEYS if key in row]
-            if "field" in row:
+            if isinstance(row.get("field"), str):
+                words.append(UNNAMED.sub(lambda unnamed: NAMES.get(unnamed[1], unnamed[0]), row["field"]))
+            elif "field" in row:
                 words.append(pointer(tuple(NAMES.get(step, step) if step is not None else None for step in row["field"])) or "/")
             found.append(f"{name}: " + " ".join(words))
     return sorted(found)
@@ -83,7 +88,9 @@ class Run:
 
     def __init__(self, code: int, out: Path, cache: Path, said: str):
         self.code, self.cache, self.said = code, cache, said
-        self.document = json.loads(out.read_text(encoding="utf-8"))
+        self.text = out.read_text(encoding="utf-8")
+        self.document = publish.read(out)
+        assert self.document is not None, "the scan left a file that is no result"
         self.result, self.lines, self.coverage = self.document["scan"]["result"], lines(self.document), self.document["coverage"]
 
     def journal(self, side: str, kind: str = "") -> list:
@@ -144,7 +151,7 @@ class Stand:
     def scan(self, head: dict, base: object = None, *options: str, limits: Limits = LIMITS, clock: object = None, probes: object = None) -> Run:
         """Runs scan.main() for the build `head`, against the build `base` when given."""
         self.runs += 1
-        out, cache = self.root / f"result-{self.runs}.json", self.root / "cache"
+        out, cache = self.root / f"result-{self.runs}.yaml", self.root / "cache"
         if probes is not None:
             (self.root / "probes.json").write_text(json.dumps({"probes": probes}), encoding="utf-8")
         argv = ["--edt", str(FAKE), "--head", str(self.site(f"head-{self.runs}", head)), "--probes", str(self.root / "probes.json"), "--out", str(out), "--cache", str(cache), *options]

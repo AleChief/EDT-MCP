@@ -80,6 +80,27 @@ def takes(entry: dict, arguments: dict) -> bool:
     return all(name(argument) in known for argument in arguments) if isinstance(known, dict) else not arguments
 
 
+def properties(entry: dict) -> set:
+    """The names of the properties a kept entry declares, at any depth of its two schemas, as they are kept."""
+    found: set = set()
+
+    def walk(schema: object) -> None:
+        for key, item in schema.items() if isinstance(schema, dict) else ():
+            if key in CHILD:
+                walk(item)
+            elif key in CHILDREN and isinstance(item, list):
+                for member in item:
+                    walk(member)
+            elif key in NAMED and isinstance(item, dict):
+                found.update(item if key == "properties" else ())
+                for member in item.values():
+                    walk(member)
+
+    for key in ("inputSchema", "outputSchema"):
+        walk(entry["tree"].get(key))
+    return found
+
+
 def compare(base: dict, build: dict) -> Difference:
     """The difference between the contracts of two builds, each {tool: kept entry}: rows of `contract_changes` with
     `tool`, `change` and a `param` or a `pointer`, and rows of `not_assessed` for additions and for wording."""

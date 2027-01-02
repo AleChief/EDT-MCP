@@ -13,7 +13,7 @@ import unittest.mock
 from pathlib import Path
 
 import scan
-from scanner import catalogue, collect, edt
+from scanner import catalogue, collect, edt, publish
 from stand import FAKE, PROBES, Stand, answer, build, lines, needs_launcher, tool
 from test_an_attempt_and_its_stops import EARLY
 from test_confirmation import seen
@@ -56,12 +56,12 @@ def played(folder: Path, options: list, copies: dict, attempts: dict) -> tuple:
 
     folder.mkdir()
     (folder / "probes.json").write_text(json.dumps({"probes": PROBES}), encoding="utf-8")
-    argv = ["--edt", str(FAKE), "--head", "p2", "--probes", str(folder / "probes.json"), "--out", str(folder / "result.json"), "--cache", str(folder / "cache"), *options]
+    argv = ["--edt", str(FAKE), "--head", "p2", "--probes", str(folder / "probes.json"), "--out", str(folder / "result.yaml"), "--cache", str(folder / "cache"), *options]
     with contextlib.redirect_stdout(io.StringIO()) as said, unittest.mock.patch.object(scan.release, "plugin", lambda spec, cache: (Path(spec), "")), \
             unittest.mock.patch.object(scan.release, "with_plugin", installed), unittest.mock.patch.object(scan.collect, "warm_up", lambda *steps: None), \
             unittest.mock.patch.object(scan.collect, "attempt", attempted):
         scan.main(argv)
-    return json.loads((folder / "result.json").read_text(encoding="utf-8")), said.getvalue()
+    return publish.read(folder / "result.yaml"), said.getvalue()
 
 
 def but(change: object) -> dict:

@@ -22,7 +22,6 @@ import argparse
 import contextlib
 import dataclasses
 import json
-import os
 import sys
 import time
 import traceback
@@ -34,14 +33,13 @@ from typing import NoReturn
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or newer is required.")
 
-from scanner import catalogue, collect, compare, contract, record, release
-from scanner.canon import canon
+from scanner import catalogue, collect, compare, contract, publish, record, release
 from scanner.edt import NoLauncher, bundles_of
 from scanner.limits import Limits
 
 HERE = Path(__file__).resolve().parent
-LISTS = ("broken", "lost_fields", "contract_changes", "not_checked", "not_assessed")
-CLASSES = ("data", "outcome_only", "unobserved", "not_offered", "not_compared")
+LISTS = publish.LISTS
+CLASSES = publish.COVERAGE[1:]  # what a probe is counted in
 EXIT = {"clean": 0, "recorded": 0, "problems": 1, "incomplete": 3}
 PLENTY = 1.5  # an attempt is not begun with less of the budget left than this many of the longest attempt so far
 
@@ -237,22 +235,20 @@ class Scan:
         self.cache = args.cache.resolve()
         self.sides = {"base": Side("base", args.base), "head": Side("head", args.head)}
         self.planned: list = []
+        self.contracts: list = []  # the tools of the builds that were observed: their names may be written
         self.wanted: dict = {}
         self.rows: dict = {name: [] for name in LISTS}
         self.coverage: object = None
         self.attempts, self.longest, self.baseline = 0, 0.0, ""
 
     def write(self, result: str) -> None:
-        """The result, put in the place of the one before it at once."""
-        names = {"base": self.args.head_name, "head": self.args.head_name, "built": self.args.head_name} if self.args.record else \
-            {"base": self.args.base_name, "head": self.args.head_name, "built": self.args.built}
-        told = {**names, "result": result, "run": self.args.run, **({"baseline": self.baseline} if self.baseline else {}), "attempts": self.attempts}
-        coverage = self.coverage or {"probes": len(self.planned), **dict.fromkeys(CLASSES, 0), "not_compared": len(self.planned)}
-        document = {"scan": told, **{name: sorted(self.rows[name], key=canon) for name in LISTS}, "coverage": coverage, "complete": True}
-        self.args.out.parent.mkdir(parents=True, exist_ok=True)
-        draft = self.args.out.with_name(self.args.out.name + ".part")
-        draft.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8", newline="\n")
-        os.replace(draft, self.args.out)
+        """The result, put in the place of the one before it at once. A build that is kept is both sides of its scan;
+        `built` is told only when the run names the commit the build was made of."""
+        base, built = (self.args.head_name, self.args.head_name) if self.args.record else (self.args.base_name, self.args.built)
+        told = {"base": base, "head": self.args.head_name, "result": result, **({"built": built} if built else {}), "run": self.args.run,
+                **({"baseline": self.baseline} if self.baseline else {}), "attempts": self.attempts}
+        document = {"scan": told, **{name: self.rows[name] for name in LISTS}, "coverage": self.coverage or publish.uncompared(len(self.planned))}
+        publish.write(self.args.out, publish.text(document, publish.known(self.planned, *self.contracts)))
 
     def left(self) -> float:
         """What is left of the budget; Stopped when it is not enough for one more attempt."""
@@ -318,10 +314,10 @@ class Scan:
         self.rows["not_checked"].append({"code": "not-reached", "side": name, "reason": last.word, "tool": last.tool, "count": last.unanswered, "id": last.id})
 
     def run(self) -> str:
+        self.planned = catalogue.load(self.args.probes)
         self.rows["not_checked"] = [{"code": "not-finished"}]
         self.write("incomplete")  # stays when the machine or the job goes away
         self.rows["not_checked"] = []
-        self.planned = catalogue.load(self.args.probes)
         try:
             self.edt = self.args.edt.resolve() if self.args.edt else release.base(self.args.edt_version, self.java, self.cache, time.monotonic() + self.left(), self.limits)
             self.wanted = collect.identity(self.edt, self.java, self.args.probes, self.place)
@@ -375,6 +371,7 @@ class Scan:
         base = self.base()
         if base is None:
             return False
+        self.contracts.append(base["tools"])  # type: ignore[index]
         head = self.observe("head", base["tools"])  # type: ignore[index]
         self.retried("head", head)
         if head.observation is None:
@@ -383,6 +380,7 @@ class Scan:
                 name, row = failing(base, head.failed, self.again())  # type: ignore[arg-type]
                 self.rows[name].append(row)
             return False
+        self.contracts.append(head.observation["tools"])  # type: ignore[index]
         rows, self.coverage = differences(base, head.observation, self.planned)  # type: ignore[arg-type]
         if candidates(rows):
             again = self.again()
@@ -427,7 +425,7 @@ def parsed(argv: list | None) -> argparse.Namespace:
     ap.add_argument("--built", default="", help="the commit the build under test was made of, when it is not --head-name")
     ap.add_argument("--run", default="", help="an identifier the result repeats, so that a result of another run is not taken for this one")
     ap.add_argument("--probes", type=Path, default=catalogue.FILE, metavar="FILE", help="the catalogue of probes")
-    ap.add_argument("--out", type=Path, default=HERE / "results" / "result.json", help="the result")
+    ap.add_argument("--out", type=Path, default=HERE / "results" / "result.yaml", help="the result")
     ap.add_argument("--evidence", type=Path, metavar="DIR", help="keep what each attempt wrote here, for this machine only: it is not filtered")
     ap.add_argument("--cache", type=Path, default=HERE / "cache", help="folder for downloads and copies of EDT")
     ap.add_argument("--budget", type=float, metavar="SECONDS", help="time for all attempts")
@@ -438,6 +436,9 @@ def parsed(argv: list | None) -> argparse.Namespace:
         ap.error("--record keeps the observation of a commit: name the commit with --head-name")
     if args.saved_base and not collect.named(args.base_name):
         ap.error("--saved-base is the observation of a commit: name the commit to compare with by --base-name")
+    for option in ("head_name", "base_name", "built", "run"):  # they are written into the result as they are given
+        if getattr(args, option) and not publish.revision(getattr(args, option)):
+            ap.error(f"--{option.replace('_', '-')} names a commit, a version or a run: letters, digits and _ . + - only")
     return args
 
 

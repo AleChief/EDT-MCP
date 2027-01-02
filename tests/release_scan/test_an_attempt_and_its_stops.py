@@ -164,7 +164,7 @@ class WhatIsLeftOfTheBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
                 unittest.mock.patch.object(scan.release, "plugin", return_value=(Path(folder), "")), unittest.mock.patch.object(scan.release, "with_plugin", installed), \
                 unittest.mock.patch.object(scan.collect, "warm_up", warmed), unittest.mock.patch.object(scan.collect, "attempt", attempted):
-            args = scan.parsed(["--head", "head-p2", "--base", "base-p2", "--out", str(Path(folder) / "result.json"), "--cache", str(Path(folder) / "cache")])
+            args = scan.parsed(["--head", "head-p2", "--base", "base-p2", "--out", str(Path(folder) / "result.yaml"), "--cache", str(Path(folder) / "cache")])
             made = scan.Scan(args, dataclasses.replace(LIMITS, budget=budget), clock)
             made.edt, made.longest = Path(folder), longest
             try:
