@@ -7,6 +7,7 @@
 An attempt is a new EDT on a new copy of the fixture, always in the same folder and on the same port, with the tool
 profile of the golden contract; every probe is asked once. A record holds how the attempt ended, how long its steps
 took and, per probe, how the call ended and digests of the answer. pilot_report.py reads the records of all jobs.
+With --keep-texts (or PILOT_KEEP_TEXTS=1) a record also holds the answers themselves, for pilot_report.py --diff.
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ def ended(status: str, kind: str, at: str = "$start", tool: str = "$start", **mo
     return {"status": status, "failure": {"kind": kind, "at": at, "tool": tool, **more}, "seconds": {}, "probes": {}}
 
 
-def attempt(home: Path, java: Path | None, end: float, reverse: bool, planned: list[dict]) -> dict:
+def attempt(home: Path, java: Path | None, end: float, reverse: bool, planned: list[dict], keep: bool = False) -> dict:
     """One attempt as a record: "status" is complete, failed (the build or EDT) or stopped (the pilot cannot go on)."""
     began = time.monotonic()
     if not free():
@@ -101,7 +102,7 @@ def attempt(home: Path, java: Path | None, end: float, reverse: bool, planned: l
         else:
             up = time.monotonic()
             fixture.write(edt.files)
-            seen = collect.observed(edt, end, None, "pilot_observe.py", ("--reverse",) if reverse else (), lambda lines, why, alive: record(lines, why, alive(), planned))
+            seen = collect.observed(edt, end, None, "pilot_observe.py", ("--reverse",) * reverse + ("--keep-texts",) * keep, lambda lines, why, alive: record(lines, why, alive(), planned))
             seen["seconds"]["start"] = round(up - waited, 3)
     finally:
         if edt:
@@ -176,6 +177,8 @@ def parsed(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--build", metavar="BUILD", help="the build to observe: X.Y.Z, a p2 folder or a zip")
     ap.add_argument("--attempts", type=int, default=10, help="attempts in a row; one more is made when the last of them fails")
     ap.add_argument("--reverse", action="store_true", help="ask the probes from the last to the first")
+    ap.add_argument("--keep-texts", action="store_true", default=os.environ.get("PILOT_KEEP_TEXTS", "").lower() in ("1", "true"),
+                    help="keep the text and the structure of every answer in the records, not only their digests; PILOT_KEEP_TEXTS=1 does the same")
     ap.add_argument("--job", default="1", help="how the records name this job")
     ap.add_argument("--run", default="", help="an identifier the records repeat")
     ap.add_argument("--out", type=Path, default=HERE / "results" / "pilot", help="folder for the records")
@@ -205,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out / f"pilot-{args.job}.jsonl"
     order = "reverse" if args.reverse else "forward"
-    tell(out, kind="job", job=args.job, run=args.run, order=order, attempts=args.attempts, probes=len(planned), budget=args.budget, limits=LIMITS,
+    tell(out, kind="job", job=args.job, run=args.run, order=order, attempts=args.attempts, probes=len(planned), budget=args.budget, limits=LIMITS, texts=args.keep_texts,
          box=str(BOX), port=PORT, identity=collect.identity(edt, java))
     began = time.monotonic()
     try:
@@ -225,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No time for attempt {made + 1}", flush=True)
             return 1
         made += 1
-        seen = attempt(home, java, end, args.reverse, planned)
+        seen = attempt(home, java, end, args.reverse, planned, args.keep_texts)
         longest = max(longest, seen["seconds"].get("attempt", 0))
         compact(seen, reference)
         tell(out, kind="attempt", job=args.job, n=made, order=order, **seen)

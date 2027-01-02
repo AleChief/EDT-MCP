@@ -4,7 +4,7 @@
 It is observe.py with three differences: one pass over the catalogue, in its order or backwards; no answer is read,
 only its fingerprints are written down; every step of the attempt is timed. Nothing is replaced in an answer: the
 folder and the port are the same in every attempt, and what still differs from attempt to attempt is what the pilot
-is there to find.
+is there to find. With --keep-texts the answers themselves are written down too, each value up to KEEP characters.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from observe import DEMO, EXTENSION, QUIET, READY, SETTLE, Malformed, Observer, 
 from scanner.digest import digest
 from scanner.e2e import harness, ratchet
 
+KEEP = 20_000  # characters of one kept value; the record says how long a longer one was
 TYPES = ((type(None), "n"), (bool, "b"), (int, "i"), (float, "i"), (str, "s"), (dict, "o"), (list, "a"))  # bool before int
 
 
@@ -80,19 +81,45 @@ def copy_of(item: object, structured: object) -> bool:
         return False
 
 
-def facts(result: object) -> dict:
+def readable(rest: object) -> str:
+    """The remainder as lines a person can compare: every text as it is, anything else in its canonical form."""
+    if not isinstance(rest, dict):
+        return canon(rest)
+    content = rest.get("content") if isinstance(rest.get("content"), list) else None
+    lines = [f"{k}: {canon(v)}" for k, v in sorted(rest.items()) if k != "content" or content is None]
+    lines += [item["text"] if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str) else canon(item) for item in content or []]
+    return "\n".join(lines).encode("utf-8", "replace").decode()
+
+
+def whole(kept: dict, **values: str) -> dict:
+    """Adds the values themselves to what is kept of an answer, and the length of each that had to be cut."""
+    for name, value in values.items():
+        kept[name] = value[:KEEP]
+        if len(value) > KEEP:
+            kept.setdefault("cut", {})[name] = len(value)
+    return kept
+
+
+def facts(result: object, keep: bool = False) -> dict:
     """What is kept of one answer. `class` is how a comparison could treat it: by its data, by its outcome only, or
-    as data with an array that cannot be compared item by item."""
+    as data with an array that cannot be compared item by item. With `keep`, "text" is the remainder as readable()
+    gives it and "structure" the canonical JSON of the structured content."""
     none = {"data": None, "rest": None, "class": "outcome_only"}
     if result is None:
         return none
     if result.rpc_error:  # type: ignore[attr-defined]
-        return {**none, "rest": mark(result.rpc_error)}  # type: ignore[attr-defined]
+        kept = {**none, "rest": mark(result.rpc_error)}  # type: ignore[attr-defined]
+        return whole(kept, text=readable(result.rpc_error)) if keep else kept  # type: ignore[attr-defined]
     structured = result.result.get("structuredContent")  # type: ignore[attr-defined]
-    kept = {**none, "rest": mark(remainder(result.result, structured))}  # type: ignore[attr-defined]
+    rest = remainder(result.result, structured)  # type: ignore[attr-defined]
+    kept = {**none, "rest": mark(rest)}
+    if keep:
+        whole(kept, text=readable(rest))
     if structured is not None:
         loose = unkeyed(structured)
         kept.update({"data": mark(structured), "class": "unobserved" if loose else "data", "unkeyed": loose, "leaves": leaves(structured)})
+        if keep:
+            whole(kept, structure=canon(structured))
     return kept
 
 
@@ -112,7 +139,7 @@ def files(folders: list[Path]) -> dict[str, str]:
 class Pilot(Observer):
     def __init__(self, args: argparse.Namespace):
         super().__init__(args)
-        self.reverse, self.doing, self.since, self.waits = args.reverse, "", 0.0, []
+        self.reverse, self.texts, self.doing, self.since, self.waits = args.reverse, args.keep_texts, "", 0.0, []
 
     def phase(self, name: str) -> None:
         """Says which step of the attempt begins, and how long the one before it took."""
@@ -152,7 +179,7 @@ class Pilot(Observer):
         outcome, result = self.ask(probe["tool"], probe["args"])
         seconds = round(time.monotonic() - began, 3)
         try:
-            return {"outcome": outcome, "seconds": seconds, **facts(result)}
+            return {"outcome": outcome, "seconds": seconds, **facts(result, self.texts)}
         except ValueError:  # NaN or Infinity: not JSON
             return {"outcome": "malformed", "seconds": seconds, **facts(None)}
 
@@ -201,6 +228,7 @@ def main() -> int:
     for name in ("--workspace", "--files", "--probes", "--out"):
         ap.add_argument(name, type=Path, required=True)
     ap.add_argument("--reverse", action="store_true", help="ask the probes from the last to the first")
+    ap.add_argument("--keep-texts", action="store_true", help=f"write down the answers themselves too, up to {KEEP} characters of each value")
     ap.set_defaults(evidence=None)
     seen = Pilot(ap.parse_args())
     try:

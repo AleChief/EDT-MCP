@@ -122,6 +122,32 @@ ROWS = [
 ]
 
 
+def kept(jobs: list[dict], name: str, part: str, usual: str, other: str, rare: str | None = None, **more: object) -> None:
+    """The answers themselves, as --keep-texts writes them: `other` in the ten attempts of job 2, `rare` in one of job 3."""
+    for job in jobs:
+        for a in job["attempts"]:
+            value = other if a["job"] == "2" else rare if rare is not None and (a["job"], a["n"]) == ("3", 1) else usual
+            a["probes"][name].update({part: value, pilot_report.PARTS[part]: "d-" + value, **more})
+
+
+A, B = '{"n":1,"rows":[{"name":"a"},{"name":"b"}]}', '{"n":1,"rows":[{"name":"b"},{"name":"a"}]}'
+# (what differs, the probe, the part, the values, the options, what the report says, what it does not say)
+DIFFS = [
+    ("the order of the lines", "t4", "text", ("x\ny\nz", "y\nx\nz"), ["--diff", "t4"], ["How the kept answers differ (1 probes)", "  t4 text: 2 values, only the order of lines", "      --- t4 text, in 50 attempts", "      +++ t4 text, in 10 attempts"], []),
+    ("a timestamp and a duration", "t4", "text", ("Built 2026-01-02T10:00:00Z in 15 ms\n3 rows", "Built 2026-01-02T10:00:07.5Z in 9 ms\n3 rows"), ["--diff-all"],
+     ["  t4 text: 2 values, only timestamps or durations", "      -Built 2026-01-02T10:00:00Z in 15 ms", "      +Built 2026-01-02T10:00:07.5Z in 9 ms"], ["-3 rows"]),
+    ("a number", "t4", "text", ("12 items\nend", "13 items\nend"), ["--diff", "t4"], ["  t4 text: 2 values, only numbers", "      -12 items", "      +13 items", "       end"], []),
+    ("a word", "t4", "text", ("id a1b2", "id c3d4"), ["--diff", "t4"], ["  t4 text: 2 values, otherwise", "      -id a1b2"], []),
+    ("a rare third value counts, and is not shown", "t4", "text", ("n 1", "n 2", "n x"), ["--diff", "t4"], ["  t4 text: 3 values, otherwise", "      -n 1", "      +n 2", "in 49 attempts"], ["n x"]),
+    ("the items of a structure in another order", "s1", "structure", (A, B), ["--diff", "s1"], ["  s1 structure: 2 values, only the order of lines", '      -   "name": "a"', '      +   "name": "a"'], []),
+    ("a structure cut in the middle", "s1", "structure", (A[:30], A[:29] + "c"), ["--diff", "s1", "--cut"], ["  s1 structure: 2 values, otherwise, cut from up to 25000 characters", '      +{c'], []),
+    ("no diff is asked for", "t4", "text", ("12 items", "13 items"), [], ["  t4 text: 2 values, only numbers"], ["The two most frequent values", "-12 items"]),
+    ("another probe is asked for", "t4", "text", ("12 items", "13 items"), ["--diff", "t5,nothing"], ["  t4 text: 2 values, only numbers", "  t5: the same in every complete attempt", "  nothing: no such probe in the records"], ["-12 items"]),
+    ("the records hold digests only", "t4", "text", None, ["--diff-all"], ["No answer is kept in these records: --diff needs a pilot run with --keep-texts"], ["How the kept answers differ"]),
+    ("digests only and no diff asked for", "t4", "text", None, [], [], ["No answer is kept", "How the kept answers differ"]),
+]
+
+
 def printed(jobs: list[dict], *options: str) -> tuple[int, str]:
     """main() over the jobs written as the pilot writes them: a folder per artifact, a line per record."""
     with tempfile.TemporaryDirectory() as folder:
@@ -149,6 +175,20 @@ class Report(unittest.TestCase):
                 for words in says:
                     self.assertIn(words, text)
                 self.assertEqual(sum(line[:1].isdigit() for line in text.splitlines()), 7)
+
+    def test_how_the_kept_answers_differ(self) -> None:
+        for name, probe, part, values, options, says, silent in DIFFS:
+            with self.subTest(name):
+                jobs, cut = pilot(), "--cut" in options
+                if values:
+                    kept(jobs, probe, part, *values, **({"cut": {part: 25000}} if cut else {}))
+                code, text = printed(jobs, *(o for o in options if o != "--cut"))
+                self.assertEqual(code, 0, text)
+                for words in says:
+                    self.assertIn(words, text)
+                for words in silent:
+                    self.assertNotIn(words, text)
+                self.assertEqual(sum(line[:1].isdigit() for line in text.splitlines()), 7, "no line of a diff reads as a criterion")
 
     def test_a_failed_criterion_says_what_follows(self) -> None:
         jobs = pilot()

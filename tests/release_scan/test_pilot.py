@@ -52,6 +52,14 @@ class Worker(Case):
         self.assertEqual([c[0] for c in self.server.calls].count("ask"), 1, "one pass")
         self.assertRegex(one["leaves"]["/n"], r"^i[0-9a-f]{8}$", "a type letter and a digest, never the value")
 
+    def test_the_answers_themselves_are_kept_on_request_only(self) -> None:
+        long = ONE | {"id": "long", "args": {"q": "2"}}
+        self.server.answers["ask"] = lambda args: said(json.dumps(ROWS, indent=1), structuredContent=ROWS) if args["q"] == "1" else said("x" * (pilot_observe.KEEP + 5))
+        seen = self.attempt([ONE, long], "--keep-texts")["probes"]
+        self.assertEqual((seen["one"]["structure"], seen["one"]["text"], "cut" in seen["one"]), (pilot_observe.canon(ROWS), "", False))
+        self.assertEqual((len(seen["long"]["text"]), seen["long"]["cut"], "structure" in seen["long"]), (pilot_observe.KEEP, {"text": pilot_observe.KEEP + 5}, False))
+        self.assertFalse({"text", "structure", "cut"} & set(self.attempt([ONE, long])["probes"]["one"]))
+
     def test_the_probes_are_asked_backwards_on_request(self) -> None:
         seen = self.attempt([ONE, TWO], "--reverse")
         self.assertEqual((seen["status"], list(seen["probes"])), ("complete", ["two", "one"]))
@@ -107,6 +115,11 @@ class Kept(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(pilot_observe.unkeyed(value), want)
 
+    def test_a_remainder_is_kept_as_lines_to_read(self) -> None:
+        rest = {"isError": True, "content": [{"type": "text", "text": "a\nb"}, {"type": "image", "data": "x"}]}
+        self.assertEqual(pilot_observe.readable(rest), 'isError: true\na\nb\n{"data":"x","type":"image"}')
+        self.assertEqual(pilot_observe.readable({"code": -1}), "code: -1")
+
     def test_a_leaf_tells_its_type(self) -> None:
         found = pilot_observe.leaves({"a": None, "b": True, "c": 1, "d": "1", "e": {}, "f": [], "g": [0.5]})
         self.assertEqual({k: v[0] for k, v in found.items()}, {"/a": "n", "/b": "b", "/c": "i", "/d": "s", "/e": "o", "/f": "a", "/g/0": "i"})
@@ -145,6 +158,12 @@ class Workflow(unittest.TestCase):
         self.assertLessEqual(step + 10, whole)
         self.assertLessEqual(whole, 110)
         self.assertEqual(len(re.findall(r"if: github.event_name == 'workflow_dispatch' && github.repository != 'DitriXNew/EDT-MCP'", self.mine)), 2, "a fork only, and only by hand")
+
+    def test_the_jobs_and_the_kept_texts_are_inputs(self) -> None:
+        inputs = dict(re.findall(r"(?m)^      ([a-z_]+):\n(?:        .*\n)*?        default: \"?([^\"\n]+)\"?$", self.mine.split("\n  push:")[0]))
+        self.assertEqual(inputs, {"attempts": "10", "jobs": "6", "keep_texts": "false"})
+        self.assertIn("job: ${{ fromJSON(inputs.jobs == '2' && '[1, 2]' || '[1, 2, 3, 4, 5, 6]') }}", self.mine)
+        self.assertIn("args+=(--keep-texts)", self.mine)
 
 
 if __name__ == "__main__":

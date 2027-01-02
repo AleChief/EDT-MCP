@@ -1,19 +1,32 @@
 name: Pilot of the release scan
 
 # Throwaway and for a fork only: step 1 of the pilot of the release scan (tests/release_scan/pilot.py).
-# One build of this branch is observed against itself and nothing is compared: six jobs, each makes the asked
-# number of attempts in a row, every attempt a new EDT in the same folder and on the same port; the last two jobs
-# ask the probes in reverse. Each job uploads its records, and tests/release_scan/pilot_report.py reads them all:
+# One build of this branch is observed against itself and nothing is compared: six jobs (or two), each makes the
+# asked number of attempts in a row, every attempt a new EDT in the same folder and on the same port; the last two
+# jobs of six, or the second of two, ask the probes in reverse. Each job uploads its records, and
+# tests/release_scan/pilot_report.py reads them all:
 #   gh run download RUN --pattern "pilot-rs-*" -D records && python3 tests/release_scan/pilot_report.py records
+# With keep_texts the records hold the answers themselves, and the report can show how they differ (--diff-all).
 # No check depends on this workflow.
 on:
   workflow_dispatch:
     inputs:
       attempts:
-        description: "Attempts in a row in each of the six jobs"
+        description: "Attempts in a row in each of the jobs"
         required: false
         default: "10"
         type: string
+      jobs:
+        description: "Jobs that make the attempts"
+        required: false
+        default: "6"
+        type: choice
+        options: ["6", "2"]
+      keep_texts:
+        description: "Keep the text and the structure of every answer in the records, not only their digests"
+        required: false
+        default: false
+        type: boolean
   # A workflow that is not on the default branch can be started by hand only after it ran once. The push of the
   # branch runs the one job that says so, and nothing else.
   push:
@@ -180,7 +193,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [1, 2, 3, 4, 5, 6]
+        job: ${{ fromJSON(inputs.jobs == '2' && '[1, 2]' || '[1, 2, 3, 4, 5, 6]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -227,6 +240,8 @@ jobs:
         env:
           ATTEMPTS: ${{ inputs.attempts }}
           JOB: ${{ matrix.job }}
+          JOBS: ${{ inputs.jobs }}
+          PILOT_KEEP_TEXTS: ${{ inputs.keep_texts && '1' || '0' }}
         run: |
           set -uo pipefail
           [[ "$ATTEMPTS" =~ ^[1-9][0-9]?$ ]] || { echo "::error::attempts is a number from 1 to 99"; exit 1; }
@@ -235,12 +250,16 @@ jobs:
           if [ -x "$RUNNER_TEMP/edt/eclipse/eclipse" ]; then
             args+=(--edt "$RUNNER_TEMP/edt/eclipse")
           fi
-          if [ "$JOB" -ge 5 ]; then
+          if [ "$JOB" -ge 5 ] || { [ "$JOBS" = 2 ] && [ "$JOB" = 2 ]; }; then
             args+=(--reverse)
+          fi
+          if [ "$PILOT_KEEP_TEXTS" = 1 ]; then
+            args+=(--keep-texts)
           fi
           python3 tests/release_scan/pilot.py "${args[@]}"
 
-      # Digests, names of probes and tools, times and counts; the paths of the files an attempt wrote.
+      # Digests, names of probes and tools, times and counts; the paths of the files an attempt wrote. With
+      # keep_texts also what the tools answered about the demo fixture of this repository.
       - name: Upload the records
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

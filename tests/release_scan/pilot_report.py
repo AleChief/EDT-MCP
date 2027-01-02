@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Reads the records of the pilot (pilot.py) and tells whether the seven criteria of its first step hold.
 
-  python pilot_report.py DIR [--attempts 60]
+  python pilot_report.py DIR [--attempts 60] [--diff PROBE[,PROBE...] | --diff-all]
 
 DIR holds the extracted artifacts of the jobs, in any layout: every pilot-*.jsonl below it is one job. Nothing is
 downloaded and nothing is started. Only complete attempts are compared; a failed one counts for criterion 1 alone.
 The exit code is 0 when every criterion passes, else 1.
+
+Records made with pilot.py --keep-texts hold the answers themselves. The report then says, for every probe whose
+text or structure differs, what kind of difference it is, and --diff shows the two most frequent values of a probe
+against each other.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import math
 import re
@@ -43,6 +48,12 @@ NEXT = {
     6: "a pull request gets the short catalogue, the whole one runs by hand",
     7: "raise the limit and count criterion 6 again, or the probe leaves",
 }
+# A date with or without a time, a time of day, an ISO 8601 duration, a number with a unit of time.
+STAMP = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?|\b\d{1,2}:\d\d:\d\d(?:[.,]\d+)?"
+                   r"|\bP(?=\d|T\d)(?:\d+[YMWD])*(?:T(?:\d+(?:\.\d+)?[HMS])+)?|\b\d+(?:[.,]\d+)?\s?(?:ns|us|ms|s|sec|seconds?|min|minutes?)\b")
+NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+PARTS = {"text": "rest", "structure": "data"}  # a kept value and the digest of the whole it was cut from
+WIDE, SHOWN = 200, 60  # characters of a line before it is split or cut; lines of one diff
 NAMES = {1: "attempts", 2: "outcome", 3: "order", 4: "fingerprints", 5: "effects", 6: "time", 7: "margins"}
 
 
@@ -199,14 +210,78 @@ def study(jobs: list[dict], expected: int = 60) -> dict:
     return {"criteria": criteria, "lines": lines}
 
 
+def rows(value: str, part: str) -> list[str]:
+    """The lines two values are compared by: of a structure, a line per key and per item; a long line in its clauses."""
+    if part == "structure":
+        try:
+            value = json.dumps(json.loads(value), indent=1, sort_keys=True, ensure_ascii=False)
+        except ValueError:  # cut in the middle
+            value = value.replace(',"', ',\n"').replace("},{", "},\n{")
+    return [piece for line in value.splitlines() for piece in (re.split(r"(?<=[,;|.]) ", line) if len(line) > WIDE else [line])]
+
+
+def differs_by(values: list[list[str]]) -> str:
+    """What makes the values of one probe differ, by the first of these that explains every one of them."""
+    def same(change) -> bool:  # type: ignore[no-untyped-def]
+        return len({tuple(change(lines)) for lines in values}) == 1
+    if same(lambda lines: sorted(line.rstrip(",") for line in lines)):
+        return "only the order of lines"
+    if same(lambda lines: [STAMP.sub("<time>", line) for line in lines]):
+        return "only timestamps or durations"
+    if same(lambda lines: [NUMBER.sub("<n>", STAMP.sub("<time>", line)) for line in lines]):
+        return "only numbers"
+    return "otherwise"
+
+
+def compare(jobs: list[dict], wanted: list[str] | None) -> list[str]:
+    """How the kept texts and structures differ between the complete attempts; `wanted` names the probes to show a
+    diff of, an empty list every probe that differs, None no probe."""
+    seen: dict[str, list[dict]] = {}
+    for job in jobs:
+        for a in job["attempts"]:
+            if a["status"] == "complete":
+                for name, probe in a["probes"].items():
+                    seen.setdefault(name, []).append(probe)
+    if not any(part in probe for answers in seen.values() for probe in answers for part in PARTS):
+        return ["No answer is kept in these records: --diff needs a pilot run with --keep-texts"] if wanted is not None else []
+    found: dict[str, list[str]] = {}
+    for name, answers in sorted(seen.items()):
+        for part, whole in PARTS.items():
+            values = Counter(probe[part] for probe in answers if part in probe)
+            digests = len({probe.get(whole) for probe in answers})
+            cut = max((probe.get("cut", {}).get(part, 0) for probe in answers), default=0)
+            note = f", cut from up to {cut} characters" if cut else ""
+            if len(values) < 2:
+                if digests > 1:
+                    found.setdefault(name, []).append(f"  {name} {part}: {digests} digests of one kept value{note}")
+                continue
+            (first, n), (second, m) = values.most_common(2)
+            found.setdefault(name, []).append(f"  {name} {part}: {len(values)} values, {differs_by([rows(v, part) for v in values])}{note}")
+            diff = list(difflib.unified_diff(rows(first, part), rows(second, part), f"{name} {part}, in {n} attempts", f"{name} {part}, in {m} attempts", n=1, lineterm=""))
+            found[name] += [f"      {line[:WIDE]}" + (f" ... (+{len(line) - WIDE})" if len(line) > WIDE else "") for line in diff[:SHOWN]]
+            if len(diff) > SHOWN:
+                found[name].append(f"      ... {len(diff) - SHOWN} more lines")
+    lines = [f"How the kept answers differ ({len(found)} probes), by all their values:"]
+    lines += [line for told in found.values() for line in told if not line.startswith("      ")]
+    if wanted is not None:
+        lines.append("The two most frequent values of a probe against each other:")
+        for name in wanted or sorted(found):
+            lines += found.get(name) or [f"  {name}: " + ("the same in every complete attempt" if name in seen else "no such probe in the records")]
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path, help="the extracted artifacts of the pilot jobs")
     ap.add_argument("--attempts", type=int, default=60, help="how many attempts the pilot was asked for")
+    ap.add_argument("--diff", metavar="PROBE[,PROBE...]", help="show how the kept values of these probes differ")
+    ap.add_argument("--diff-all", action="store_true", help="show it for every probe whose kept values differ")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a written file may have a name the console cannot show
-    found = study(load(args.folder), args.attempts)
+    jobs = load(args.folder)
+    found = study(jobs, args.attempts)
+    found["lines"] += compare(jobs, [] if args.diff_all else [name for name in args.diff.split(",") if name] if args.diff else None)
     print(found["lines"][0])
     for number, (passed, numbers) in sorted(found["criteria"].items()):
         print(f"{number} {NAMES[number]:<13}{'PASS' if passed else 'FAIL'}  {numbers}" + ("" if passed else f" -> {NEXT[number]}"))
