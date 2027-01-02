@@ -9,7 +9,8 @@ knows what was asked last when it has to stop this process:
     phase   the step that begins: tools, own, load, settle, probes, end
     tools   what tools/list says, as scanner.contract keeps it
     call    a call is about to be sent: the probe, or the step, and the tool
-    probe   the record of the answer to a probe, or `unready` for an answer that is no observation
+    probe   the record of the answer to a probe; `unready` for an answer that is no observation, `unchecked` for
+            one the harness cannot check against its schema
     files   the record of $files: whether the probes wrote into the workspace
     log     the record of $log: the errors the plugin logged
     stop    the attempt cannot go on, and why
@@ -196,12 +197,14 @@ class Observer:
     def projects(self) -> list:
         return [self.ws / DEMO, self.ws / EXTENSION, self.files]
 
-    def ask(self, probe: catalogue.Probe) -> tuple:
+    def ask(self, probe: catalogue.Probe) -> object:
+        """(how the call of a probe ended, its answer), or None when the harness cannot check the answer against the
+        schema the build declares for it: such an answer is not judged, and the attempt goes on."""
         self.tell("call", id=probe.id, tool=probe.tool)
         try:
             outcome, result = harness.observe_call(probe.tool, probe.args)
         except (harness.SchemaUnsupported, harness.ToolNotDeclared):
-            raise Stop("scanner-failed") from None  # an answer the harness cannot check against its schema is not judged
+            return None
         if outcome in ("no-answer", "no-connection") or harness.calls_aborted():
             raise Stop("no-answer" if outcome == "no-answer" else "no-connection")
         return outcome, result
@@ -210,14 +213,17 @@ class Observer:
         if not askable(probe, self.listed, self.anchor):  # type: ignore[arg-type]
             self.tell("probe", id=probe.id, tool=probe.tool, record=record.probe(probe, record.NOT_OFFERED))
             return
-        outcome, result = self.ask(probe)
-        if early(probe.tool, result):
+        made = self.ask(probe)
+        if made and early(probe.tool, made[1]):
             self.ready(FIXTURE, probe.id)
-            outcome, result = self.ask(probe)
-            if early(probe.tool, result):
+            made = self.ask(probe)
+            if made and early(probe.tool, made[1]):
                 self.tell("probe", id=probe.id, tool=probe.tool, unready=True)
                 return
-        self.tell("probe", id=probe.id, tool=probe.tool, record=record.probe(probe, outcome, result))
+        if made is None:
+            self.tell("probe", id=probe.id, tool=probe.tool, unchecked=True)
+            return
+        self.tell("probe", id=probe.id, tool=probe.tool, record=record.probe(probe, *made))
 
     def run(self) -> None:
         harness.on_send(self.gate)

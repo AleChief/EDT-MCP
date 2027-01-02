@@ -65,9 +65,10 @@ def differences(base: dict, head: dict, planned: list) -> tuple:
     counted = dict.fromkeys(CLASSES, 0)
     _add(rows, contract.compare(base["tools"], head["tools"]))
     for probe in planned:
-        early = [side for side, seen in (("base", base), ("head", head)) if probe.id in seen["unready"]]
-        if early:  # an answer the server gave before it was ready is no observation: nothing to compare here
-            rows["not_checked"].append({"code": "server-not-ready", "side": early[0], "tool": probe.tool, "id": probe.id})
+        # A side has no record of the probe: the server was not ready for it, or its answer could not be checked.
+        without = [(code, side) for side, seen in (("base", base), ("head", head)) if (code := collect.unrecorded(seen, probe.id))]
+        if without:
+            rows["not_checked"].append({"code": without[0][0], "side": without[0][1], "tool": probe.tool, "id": probe.id})
             counted["not_compared"] += 1
             continue
         found = compare.probe(base["probes"][probe.id], head["probes"][probe.id])
@@ -91,7 +92,7 @@ def candidates(rows: dict) -> list:
 
 def mark(seen: dict, place: str, signature: str = "") -> object:
     """What two observations are the same by in one place: the digest of what is compared there. None for a probe
-    the server was not ready for. Every error of $log is a place of its own: it was logged or it was not."""
+    the observation has no record of. Every error of $log is a place of its own: it was logged or it was not."""
     if signature:
         return signature in seen["log"]["signatures"]
     if place in ("$files", "$log"):
@@ -101,7 +102,7 @@ def mark(seen: dict, place: str, signature: str = "") -> object:
 
 def outcome(seen: dict, place: str) -> object:
     """How the call of a place ended in an observation, `started` for $start. None where it has nothing to set a
-    failure against: the probe was not offered, or the server was not ready for it."""
+    failure against: the probe was not offered, or the observation has no record of it."""
     if place == "$start":
         return "started"
     made = seen["probes"].get(place)
@@ -122,7 +123,7 @@ def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen, s
         if seen.observation is None:
             return {"code": "not-confirmed", "side": side, "reason": seen.reason}
         if mark(seen.observation, place, signature) is None:
-            return {"code": "not-confirmed", "side": side, "reason": "server-not-ready"}
+            return {"code": "not-confirmed", "side": side, "reason": collect.unrecorded(seen.observation, place)}
     if mark(base, place, signature) != mark(again.observation, place, signature):
         return {"code": "unstable-on-base"}
     return {"code": "not-repeated"} if mark(head, place, signature) != mark(repeat.observation, place, signature) else None

@@ -39,6 +39,8 @@ REFUSED = [
     ("without the record of a probe", but(lambda kept: kept["probes"].pop("beta.named")), ("complete",)),
     ("with the record of a probe the catalogue does not have", but(lambda kept: kept["probes"].update({"delta.one": kept["probes"]["beta.named"]})), ("complete",)),
     ("with a probe both recorded and not ready", but(lambda kept: kept["unready"].append("beta.named")), ("complete",)),
+    ("with a probe both recorded and not checked", but(lambda kept: kept["unchecked"].append("beta.named")), ("complete",)),
+    ("without the probes that were not checked", but(lambda kept: kept.pop("unchecked")), ("complete",)),
     ("with no probe that got an answer", but(without_answers), ("complete",)),
     ("without its tools", but(lambda kept: kept.update(tools={})), ("complete",)),
     ("without what the attempt wrote", but(lambda kept: kept.pop("files")), ("complete",)),
@@ -57,6 +59,8 @@ class ABaselineIsRefused(unittest.TestCase):
         self.assertEqual((), collect.refused(json.loads(json.dumps(KEPT)), dict(reversed(IDENTITY.items())), "b0", PLANNED), "as it is read from its file")
         unready = but(lambda kept: (kept["probes"].pop("beta.named"), kept["unready"].append("beta.named")))
         self.assertEqual((), collect.refused(unready, IDENTITY, "b0", PLANNED), "a probe the server was not ready for is a probe of a complete attempt")
+        unchecked = but(lambda kept: (kept["probes"].pop("beta.named"), kept["unchecked"].append("beta.named")))
+        self.assertEqual((), collect.refused(unchecked, IDENTITY, "b0", PLANNED), "an answer that cannot be checked will be the same one in a scan made now")
         for name, kept, expected in REFUSED:
             with self.subTest(name):
                 self.assertEqual(expected, collect.refused(kept, IDENTITY, "b0", PLANNED))

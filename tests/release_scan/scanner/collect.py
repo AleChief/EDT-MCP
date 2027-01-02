@@ -30,7 +30,9 @@ from scanner.limits import Limits
 ROOT = Path(__file__).resolve().parents[1]
 E2E = ROOT.parent / "e2e"
 BOX = "release-scan-box"
-FORMAT = 1  # of a kept observation
+FORMAT = 2  # of a kept observation
+# The lists of an observation that name the probes it has no record of, and the code that says why.
+UNRECORDED = {"unready": "server-not-ready", "unchecked": "schema-not-supported"}
 # The word for an attempt that ended before its first probe, by the step it ended on.
 STARTS = {"tools": "tools-list-failed", "own": "server-not-started", "load": "fixture-not-loaded", "settle": "fixture-not-settled"}
 # Not failures of a build: the scan itself cannot go on, and such an attempt is not repeated.
@@ -109,10 +111,16 @@ def identity(home: Path, java: Path | None, probes: Path) -> dict:
             "image": digest([os.environ.get("ImageOS", ""), os.environ.get("ImageVersion", "")])}
 
 
-def observation(tools: dict, probes: dict, unready: list, files: dict, log: dict) -> dict:
+def observation(tools: dict, probes: dict, unready: list, files: dict, log: dict, unchecked: object = ()) -> dict:
     """What a complete attempt leaves to compare: the tools as scanner.contract keeps them, the record of every probe
-    by its id, the ids of the probes the server was not ready for, and the records of $files and $log."""
-    return {"tools": tools, "probes": probes, "unready": sorted(unready), "files": files, "log": log}
+    by its id, the ids of the probes the server was not ready for and of those whose answer could not be checked
+    against its schema, and the records of $files and $log."""
+    return {"tools": tools, "probes": probes, "unready": sorted(unready), "unchecked": sorted(unchecked), "files": files, "log": log}  # type: ignore[call-overload]
+
+
+def unrecorded(seen: dict, place: str) -> str:
+    """The code that says why an observation has no record of a probe; empty when it has one."""
+    return next((code for name, code in UNRECORDED.items() if place in seen[name]), "")
 
 
 def kept(seen: dict, identity: dict, revision: str) -> dict:
@@ -136,14 +144,14 @@ def refused(saved: object, identity: dict, revision: str, planned: list) -> tupl
 
 
 def whole(seen: dict, planned: list) -> bool:
-    """Whether an observation holds what a complete attempt leaves: the tools, a record or `unready` for every probe of
-    the catalogue and for no other, an answer among them, and the two records of the side effects."""
-    tools, probes, unready = seen.get("tools"), seen.get("probes"), seen.get("unready")
-    if not isinstance(tools, dict) or not tools or not isinstance(probes, dict) or not isinstance(unready, list):
+    """Whether an observation holds what a complete attempt leaves: the tools, a record or the reason it has none for
+    every probe of the catalogue and for no other, an answer among them, and the two records of the side effects."""
+    tools, probes, without = seen.get("tools"), seen.get("probes"), [seen.get(name) for name in UNRECORDED]
+    if not isinstance(tools, dict) or not tools or not isinstance(probes, dict) or not all(isinstance(ids, list) for ids in without):
         return False
     if not all(isinstance(entry, dict) and isinstance(entry.get("tree"), dict) and all(isinstance(entry.get(name), str) for name in ("fc", "fr")) for entry in tools.values()):
         return False
-    if sorted([*probes, *unready]) != sorted(probe.id for probe in planned):
+    if sorted([*probes, *(place for ids in without for place in ids)]) != sorted(probe.id for probe in planned):
         return False
     if not all(isinstance(made, dict) and {"outcome", "kinds", "data", "unread", "fc", "fr"} <= made.keys() for made in probes.values()):
         return False
@@ -260,7 +268,7 @@ def read(text: str, why: str, planned: list) -> Attempt:
     at all did not load its fixture either. Later the place is the probe asked last, and after the last probe the
     last probe of the catalogue; the word is `no-answer` when a call ran out of time and `no-connection` for anything
     else that cut the attempt."""
-    tools, probes, unready, files, log = {}, {}, [], None, None
+    tools, probes, unready, unchecked, files, log = {}, {}, [], [], None, None
     phase, asked, stop, ended, told = "tools", "", "", False, 0
     for line in text.splitlines():
         try:
@@ -278,6 +286,8 @@ def read(text: str, why: str, planned: list) -> Attempt:
             told += 1
             if fact.get("unready"):
                 unready.append(fact["id"])
+            elif fact.get("unchecked"):
+                unchecked.append(fact["id"])
             else:
                 probes[fact["id"]] = fact["record"]
         elif kind == "files":
@@ -291,10 +301,10 @@ def read(text: str, why: str, planned: list) -> Attempt:
     if code in STOPS:
         return Attempt("stopped", code)
     if not code:
-        seen = observation(tools, probes, unready, files or {}, log or {})
+        seen = observation(tools, probes, unready, files or {}, log or {}, unchecked)
         if whole(seen, planned):
             return Attempt("complete", observation=seen)
-        if files is None or log is None or sorted([*probes, *unready]) != sorted(probe.id for probe in planned):
+        if files is None or log is None or sorted([*probes, *unready, *unchecked]) != sorted(probe.id for probe in planned):
             return Attempt("stopped", "scanner-failed")  # the process said it ended and did not write what an attempt leaves
         return Attempt("failed", "fixture-not-loaded", unanswered=len(planned))
     if phase in STARTS:

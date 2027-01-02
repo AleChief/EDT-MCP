@@ -129,6 +129,17 @@ class Confirmation(unittest.TestCase):
         self.assertEqual((["not_checked: server-not-ready base alpha alpha.count"], 1, 0), (lines(rows), coverage["not_compared"], coverage["data"]))
         self.assertEqual([], scan.candidates(rows))
 
+    def test_an_observation_with_an_answer_that_could_not_be_checked(self):
+        odd = seen(1)
+        odd = collect.observation(odd["tools"], {name: made for name, made in odd["probes"].items() if name != "alpha.count"}, [], odd["files"], odd["log"], ["alpha.count"])
+        for side, base, head in (("base", odd, HEAD), ("head", BASE, odd), ("base", odd, odd)):
+            with self.subTest(side):
+                rows, coverage = scan.differences(base, head, PLANNED)
+                self.assertEqual(([f"not_checked: schema-not-supported {side} alpha alpha.count"], 1, 0), (lines(rows), coverage["not_compared"], coverage["data"]))
+                self.assertEqual([], scan.candidates(rows))
+        self.assertEqual(["not_checked: not-confirmed base schema-not-supported alpha alpha.count"], told(BASE, HEAD, scan.Seen(odd), scan.Seen(seen(2))))
+        self.assertEqual(["not_checked: not-confirmed head schema-not-supported alpha alpha.count"], told(BASE, HEAD, scan.Seen(seen(1)), scan.Seen(odd)))
+
     def test_a_probe_that_answers_as_the_base_is_never_looked_at_again(self):
         # beta is the same in the base and in the build: whatever it answers later, it has no row.
         for base in (seen(1), seen(1, beta="other"), None):

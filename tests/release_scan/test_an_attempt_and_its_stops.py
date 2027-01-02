@@ -2,6 +2,7 @@
 build and is not tried again."""
 
 import dataclasses
+import json
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -33,9 +34,10 @@ STOPS = [
     ("the server that answers is not the one the scan started", build(own="silent"), dataclasses.replace(LIMITS, own=0.2), "not-our-server", 3, ["get_project_errors"]),
     ("a call of the scan itself is to a tool the build does not call a read", build(tools=[tool("alpha"), tool("beta"), tool("gamma"), tool("get_project_errors", reads=False)]),
      LIMITS, "call-not-read-only", 3, []),
-    ("an answer the scan cannot check against its schema", build(tools=[tool("alpha", outputSchema={"type": "object", "minProperties": 1}), tool("beta"), tool("gamma")]),
-     LIMITS, "scanner-failed", 4, None),
 ]
+# A build with a schema of an answer that the harness has no check for: what alpha answers cannot be judged.
+ODD = build(tools=[tool("alpha", outputSchema={"type": "object", "minProperties": 1}), tool("beta"), tool("gamma")])
+UNCHECKED = "not_checked: schema-not-supported %s alpha alpha.count"
 
 
 @needs_launcher
@@ -72,6 +74,23 @@ class AnAttemptAndItsStops(unittest.TestCase):
             self.assertEqual((3, ["not_checked: not-reached head fixture-not-loaded $start 3 $start"]), (run.code, run.lines))
             self.assertEqual(2, len(run.journal("head", "start")), "that is a failure of the build: it is tried once more")
             self.assertFalse(set(PROBED) & set(run.called("head")))
+
+    def test_an_answer_the_scan_cannot_check_against_its_schema(self):
+        for name, head, base, result, expected in (
+                ("in the build", ODD, build(), "incomplete", ["not_assessed: added alpha contract", UNCHECKED % "head"]),
+                ("in the base", build(), ODD, "problems", ["contract_changes: alpha changed", UNCHECKED % "base"]),  # the schema is gone from the contract
+                ("in both", ODD, ODD, "incomplete", [UNCHECKED % "base"])):
+            with self.subTest(name), Stand() as stand:
+                run = stand.scan(head, base)
+                self.assertEqual((scan.EXIT[result], result, expected), (run.code, run.result, run.lines))
+                self.assertEqual({"probes": 3, "data": 0, "outcome_only": 2, "unobserved": 0, "not_offered": 0, "not_compared": 1}, run.coverage)
+                for side in ("base", "head"):
+                    self.assertEqual((1, PROBED), (len(run.journal(side, "start")), [tool for tool in run.called(side) if tool in PROBED]),
+                                     "the attempt goes on to its end and is not tried again")
+        with self.subTest("a push to master"), Stand() as stand:
+            run = stand.scan(ODD, None, "--record", str(stand.root / "kept.json"), "--head-name", "c0ffee")
+            self.assertEqual((0, "recorded", []), (run.code, run.result, run.lines))
+            self.assertEqual(["alpha.count"], json.loads((stand.root / "kept.json").read_text(encoding="utf-8"))["unchecked"])
 
     def test_a_difference_the_comparison_cannot_name(self):
         with Stand() as stand, unittest.mock.patch.object(scan.compare, "probe", side_effect=compare.Unclassified("no rule")):
@@ -128,6 +147,18 @@ class AServerThatIsNotReady(unittest.TestCase):
                 self.assertFalse(observe.early("alpha", told(text=said)))
                 self.assertFalse(observe.early("alpha", told({"note": said})))
         self.assertFalse(observe.early("alpha", told({observe.UNREADY[0][0]: 1})), "a key is not what the server says")
+
+    def test_an_answer_that_cannot_be_checked_against_its_schema_ends_no_attempt(self):
+        tools = [tool("alpha", outputSchema={"type": "object", "minProperties": 1}), tool("beta")]
+        with Gate(tools=tools) as gate, unittest.mock.patch.object(observe, "harness", gate.harness):
+            gate.server.says = {"alpha": answer({"n": 1})["result"]}
+            for name in ("alpha", "beta", "alpha"):
+                gate.observer.observe(catalogue.check({"probes": [{"id": name, "tool": name, "args": {}}]})[0])
+            facts = [fact for fact in gate.told() if fact["kind"] == "probe"]
+            self.assertEqual(["alpha", "beta", "alpha"], [fact["id"] for fact in facts])
+            self.assertEqual([True, False, True], [fact.get("unchecked", False) for fact in facts])
+            self.assertEqual([False, True, False], ["record" in fact for fact in facts])
+            self.assertEqual(["alpha", "beta", "alpha"], [name for method, name in gate.server.got if method == "tools/call"], "every probe was asked")
 
     def test_a_probe_is_asked_once_more_and_a_guide_is_not(self):
         tools = [tool("alpha"), tool(observe.GUIDE), tool("list_projects")]
