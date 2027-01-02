@@ -58,6 +58,7 @@ class AFailedAttemptIsRepeatedOnce(unittest.TestCase):
         with self.subTest("the server goes down after the last probe"), Stand() as stand:
             run, kept = self.kept(stand, build({"calls": {"gamma": {**answer(text="all"), "then": "die"}}}))
             self.assertEqual((0, "recorded", ["not_assessed: retried head no-connection gamma gamma.all"]), (run.code, run.result, run.lines))
+            self.assertEqual(["get_project_errors"], [fact["asked"] for fact in run.journal("head", "down")], "the probe was answered: the server was gone when it was asked whose it is")
             self.assertTrue(kept["complete"])
         with self.subTest("the start that warms EDT up fails"), Stand() as stand:
             run, kept = self.kept(stand, build(warmup=[13]))

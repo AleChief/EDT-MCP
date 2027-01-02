@@ -21,10 +21,11 @@ others in that start of this copy of EDT, counted from 1 ("calls" are merged too
     calls     what a tools/call of a tool does: {"result": {...}} or {"error": {...}}, or "does": "hang" (no answer),
               "drop" (the connection is closed), "die" (the process ends), "not-json"; beside it "writes": a file
               under the workspace, "logs": the message of an error entry of the log, and "then": "die" (the
-              process ends once the call is answered). "first": {...} is what the first call of the tool in a start
-              does instead.
+              call is answered, and the process ends on the request that comes next, whenever it comes, without
+              an answer to it). "first": {...} is what the first call of the tool in a start does instead.
 
-journal.jsonl in the copy of EDT has a line for every start and for every request, for a test to read.
+journal.jsonl in the copy of EDT has a line for every start and for every request, for a test to read; the request a
+process ended on after "then": "die" has a line of the kind `down`.
 """
 
 import http.server
@@ -96,12 +97,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def gone(self, asked):
+        """After an answer with "then": "die" the process ends on the request that comes next, whatever it asks."""
+        if self.server.down:
+            journal(kind="down", asked=asked)
+            os._exit(3)
+
     def do_GET(self):
+        self.gone(self.path)
         self.send(200 if self.path == "/health" else 404, b"ok")
 
     def do_POST(self):
         message = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
         method, params, plan = message.get("method"), message.get("params") or {}, self.server.plan
+        self.gone(params.get("name", method))
         if "id" not in message:
             return self.send(202)
         if method == "initialize":
@@ -169,16 +178,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.connection.shutdown(socket.SHUT_RDWR)
         if how == "not-json":
             return self.send(200, b"not json")
-        self.answer(message, does.get("result", text("ok")), does.get("error"))
         if does.get("then") == "die":
-            self.wfile.flush()
-            self.connection.shutdown(socket.SHUT_WR)  # the answer is sent before the process goes
-            time.sleep(0.05)
-            os._exit(3)
+            self.server.down = True  # before the answer goes out: the request that comes after it is never answered
+        self.answer(message, does.get("result", text("ok")), does.get("error"))
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    down = False
 
 
 def install(args):
