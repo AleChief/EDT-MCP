@@ -158,8 +158,12 @@ class ContractClasses(unittest.TestCase):
         self.assertEqual([broke("parameter-removed", "nameFilter")], lines(AS_IT_IS, [reworded_and_changed]))
 
     def test_every_kind_is_in_the_table(self):
-        self.assertEqual(set(contract.KINDS), {name for name, *_ in KINDS})
-        self.assertEqual(6, len(KINDS))
+        made = {}
+        for name, _, build, *base in KINDS:
+            found = contract.compare(*({entry["name"]: contract.sealed(entry) for entry in side} for side in (base[0] if base else AS_IT_IS, build)))
+            made[name] = [row["change"] for row in found.contract_changes]
+        self.assertEqual({kind: [kind] for kind in contract.KINDS}, made, "the row of each kind the code knows makes the code name that kind, once, and no other")
+        self.assertEqual(6, len(contract.KINDS), "the six kinds that break a caller, each once")
 
     def test_nothing_the_server_wrote_is_kept(self):
         kept = str(contract.sealed(tool(description="SECRET-1", annotations={"readOnlyHint": True, "title": "SECRET-2"},

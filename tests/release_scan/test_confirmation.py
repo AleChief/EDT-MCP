@@ -2,6 +2,7 @@
 build, base, build. The table is run on observations made by the code of the scan from envelopes; two rows run through
 scan.main()."""
 
+import itertools
 import unittest
 
 import scan
@@ -108,11 +109,13 @@ LOGGED = [
 
 class Confirmation(unittest.TestCase):
     def test_confirmation(self):
-        self.assertEqual(9, len(AGAIN))
-        self.assertEqual({"value-changed", "not-repeated", "unstable-on-base", "not-confirmed"}, {rows[0].split()[1] for rows in AGAIN.values()}, "each of the four lines of the table is reached")
-        for (base, head), expected in AGAIN.items():
+        reached = set()
+        for base, head in itertools.product(SECOND["base"], SECOND["head"]):  # every second observation of one side with every one of the other
             with self.subTest(f"the base again: {base}; the build again: {head}"):
-                self.assertEqual(expected, told(BASE, HEAD, second(SECOND["base"][base]), second(SECOND["head"][head])))
+                got = told(BASE, HEAD, second(SECOND["base"][base]), second(SECOND["head"][head]))
+                self.assertEqual(AGAIN[base, head], got)
+                reached.update(row.split()[1] for row in got)
+        self.assertEqual({"value-changed", "not-repeated", "unstable-on-base", "not-confirmed"}, reached, "the code reaches each of the four lines of its table")
         for name, failures, base, again, expected in FAILURES:
             with self.subTest(name):
                 self.assertEqual(expected, after(base, failures, again))
