@@ -7,7 +7,29 @@ import unittest
 from pathlib import Path
 
 from scanner import catalogue
-from scanner.canon import EACH
+from scanner.canon import EACH, pointer
+
+# The fields that tell the items of an array of objects apart: one tool, one place, one key in every probe that has it.
+KEYS = {
+    ("export_common_picture", "/variants"): ("name",),
+    ("get_content_assist", "/proposals"): ("displayString",),
+    ("get_event_log", "/events"): ("date", "event"),
+    ("get_outgoing_structures", "/structures"): ("method", "line", "arg"),
+    ("get_project_errors", "/problems"): ("fqn", "line", "offset", "checkId"),
+    ("list_projects", "/projects"): ("name",),
+    ("list_toolsets", "/toolsets"): ("id",),
+    ("project_checks", "/checks"): ("contributorId", "checkId"),
+    ("project_checks", "/profiles"): ("name",),
+    ("sort_metadata", "/collections"): ("fqn",),
+    ("template_content", "/template/areas"): ("name",),
+    ("template_content", "/template/cells"): ("row", "col"),
+    ("validate_query", "/issues"): ("line", "column", "code"),
+    ("validate_query", "/queries"): ("method", "line", "column"),
+    ("validate_query", "/queries/*/sources"): ("source", "offset"),
+    ("validate_query", "/sources"): ("source", "offset"),
+    ("validate_query", "/sources/*/availableFields"): ("name",),
+    ("validate_query", "/unresolvedSources"): ("source", "offset"),
+}
 
 GOOD = {"probes": [
     {"id": "validate_query.queryText", "tool": "validate_query", "args": {"projectName": "Demo", "queryText": "SELECT 1"},
@@ -119,7 +141,15 @@ class Catalogue(unittest.TestCase):
                           "get_project_errors.severity", "extension/errors"}, {p.id for p in probes if p.unordered_text})
         self.assertEqual({"get_project_errors.limit", "get_project_errors.offset", "get_project_errors.responseFormat"},
                          {p.id for p in probes if p.unread_ignored})
-        self.assertFalse([p.id for p in probes if p.identity or p.ordered or p.unordered or p.volatile or p.unjudged or p.exact])
+        self.assertEqual({"get_project_errors.objectFqns": {("problems",)}}, {p.id: set(p.unordered) for p in probes if p.unordered})
+        self.assertFalse([p.id for p in probes if p.ordered or p.volatile or p.unjudged or p.exact])
+
+    def test_one_place_of_a_tool_has_one_key(self):
+        declared = {}
+        for probe in catalogue.load():
+            for place, fields in probe.identity.items():
+                declared.setdefault((probe.tool, pointer(place)), set()).add(fields)
+        self.assertEqual({at: {fields} for at, fields in KEYS.items()}, declared)
 
 
 if __name__ == "__main__":
