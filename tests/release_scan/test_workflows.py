@@ -67,7 +67,9 @@ class Workflows(unittest.TestCase):
             with self.subTest(name):
                 found = steps(name)
                 self.assertIn("actions/checkout", found[0])
-                self.assertIn("ci.py begin", found[1], "before anything is set up")
+                begin = next(number for number, step in enumerate(found) if "ci.py begin" in step)
+                self.assertEqual([step for step in found[1:begin + 1] if "GH_TOKEN" not in step], [found[begin]],
+                                 "before anything is set up: only the checkout and the step with the token come first")
                 finish = next(number for number, step in enumerate(found) if "ci.py finish" in step)
                 upload = next(number for number, step in enumerate(found) if "id: upload" in step)
                 self.assertLess(finish, upload, "finish may write the result anew")
@@ -101,6 +103,11 @@ class Workflows(unittest.TestCase):
         self.assertEqual({"set", "echo", "if", "else", "fi", "git", "gh", "basename"}, called, "it runs gh and git alone: nothing of the checkout")
         for word in ("python", "tests/", ".github/", "./", "eval", "source "):
             self.assertNotIn(word, script)
+        for step in steps(GATE)[:steps(GATE).index(held[0])]:
+            # Such a step could write into $GITHUB_ENV or $GITHUB_PATH what the step with the token then runs.
+            with self.subTest(before=step.splitlines()[0]):
+                self.assertNotRegex(step, r"(?m)^        run:", "no step before it runs a command")
+                self.assertNotRegex(step, r"(?m)^        uses: \./", "no step before it is an action of the checkout")
         for name in BOTH:
             for step in steps(name):
                 if "actions/checkout" in step:

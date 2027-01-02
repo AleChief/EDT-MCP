@@ -835,6 +835,33 @@ jobs:
           # A pull request checks out a merge commit; its first parent is the master commit it is compared with.
           fetch-depth: 2
 
+      # The only step that holds a token, and it runs nothing of the pull request: gh and git alone. It is the first
+      # step after the checkout: a step that runs code of the pull request could write into $GITHUB_ENV or $GITHUB_PATH
+      # what this one would then run with the token. Whether the kept observation can be used is decided by the
+      # scanner, without the token.
+      - name: Get what the master run kept
+        id: base
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          base=$(git rev-parse HEAD^1)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          workflow=$(basename "${GITHUB_WORKFLOW_REF%@*}")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$base&event=push&branch=master&per_page=1" --jq '.workflow_runs[0].id // empty' || true)
+          echo "Master run of $base: ${run:-none}"
+          if [ -n "$run" ]; then
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n release-scan-baseline -D base-scan || echo "No kept observation"
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n mcp-plugin-p2 -D base-p2 || echo "No kept plugin build"
+          fi
+          if [ -d base-p2 ]; then
+            echo "p2=base-p2" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Before any setup: whatever breaks below, the result already says "incomplete".
       - name: Begin with an incomplete result
         continue-on-error: true
@@ -886,31 +913,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/edt/eclipse
           key: ${{ steps.edtcache.outputs.key }}
-
-      # The only step that holds a token, and it runs nothing of the pull request: gh and git alone. Whether the kept
-      # observation can be used is decided by the scanner, without the token.
-      - name: Get what the master run kept
-        id: base
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          base=$(git rev-parse HEAD^1)
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
-          workflow=$(basename "${GITHUB_WORKFLOW_REF%@*}")
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$base&event=push&branch=master&per_page=1" --jq '.workflow_runs[0].id // empty' || true)
-          echo "Master run of $base: ${run:-none}"
-          if [ -n "$run" ]; then
-            gh run download "$run" -R "$GITHUB_REPOSITORY" -n release-scan-baseline -D base-scan || echo "No kept observation"
-            gh run download "$run" -R "$GITHUB_REPOSITORY" -n mcp-plugin-p2 -D base-p2 || echo "No kept plugin build"
-          fi
-          if [ -d base-p2 ]; then
-            echo "p2=base-p2" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Set up Maven for the master build
         if: steps.base.outputs.build == 'true'
