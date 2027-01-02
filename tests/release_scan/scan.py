@@ -89,9 +89,11 @@ def candidates(rows: dict) -> list:
     return sorted({row["id"] for name in ("broken", "lost_fields") for row in rows[name]})
 
 
-def mark(seen: dict, place: str) -> object:
+def mark(seen: dict, place: str, signature: str = "") -> object:
     """What two observations are the same by in one place: the digest of what is compared there. None for a probe
-    the server was not ready for."""
+    the server was not ready for. Every error of $log is a place of its own: it was logged or it was not."""
+    if signature:
+        return signature in seen["log"]["signatures"]
     if place in ("$files", "$log"):
         return seen[place[1:]]["fc"]
     return seen["probes"][place]["fc"] if place in seen["probes"] else None
@@ -106,7 +108,7 @@ def outcome(seen: dict, place: str) -> object:
     return None if made is None or made["outcome"] == record.NOT_OFFERED else made["outcome"]
 
 
-def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen) -> object:
+def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen, signature: str = "") -> object:
     """For a place whose difference between `base` and `head` is to be confirmed by a second observation of each: the
     row that says why it is not, by the first line that fits, or None when it is.
 
@@ -114,15 +116,16 @@ def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen) -
         the base differs from itself                        unstable-on-base
         the build differs from itself                       not-repeated
 
-    The same place in two observations means the same digest there, so a confirmed difference is the very same one."""
+    The same place in two observations means the same digest there, so a confirmed difference is the very same one.
+    With a `signature` the place is that one error of $log: the build logged it both times and the base never."""
     for side, seen in (("base", again), ("head", repeat)):
         if seen.observation is None:
             return {"code": "not-confirmed", "side": side, "reason": seen.reason}
-        if mark(seen.observation, place) is None:
+        if mark(seen.observation, place, signature) is None:
             return {"code": "not-confirmed", "side": side, "reason": "server-not-ready"}
-    if mark(base, place) != mark(again.observation, place):
+    if mark(base, place, signature) != mark(again.observation, place, signature):
         return {"code": "unstable-on-base"}
-    return {"code": "not-repeated"} if mark(head, place) != mark(repeat.observation, place) else None
+    return {"code": "not-repeated"} if mark(head, place, signature) != mark(repeat.observation, place, signature) else None
 
 
 def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
@@ -135,15 +138,19 @@ def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
 
 def confirmed(rows: dict, base: dict, head: dict, again: Seen, repeat: Seen) -> dict:
     """The rows of a comparison once its candidates were observed again: a candidate that is not confirmed has one row
-    under not_checked in place of its rows under broken and lost_fields. No other row is touched."""
+    under not_checked in place of its rows under broken and lost_fields. No other row is touched.
+
+    An error the build logged is a candidate of its own, by its signature: one that came once does not take away
+    another that came both times."""
     rows = {name: list(found) for name, found in rows.items()}
-    for place in candidates(rows):
-        row = unconfirmed(place, base, head, again, repeat)
+    found = [row for name in ("broken", "lost_fields") for row in rows[name]]
+    for place, signature in sorted({(row["id"], row.get("signature", "")) for row in found}):
+        row = unconfirmed(place, base, head, again, repeat, signature)
         if row is not None:
-            tool = next(found["tool"] for name in ("broken", "lost_fields") for found in rows[name] if found["id"] == place)
-            rows["not_checked"].append({**row, "tool": tool, "id": place})
+            tool = next(one["tool"] for one in found if one["id"] == place)
+            rows["not_checked"].append({**row, "tool": tool, **({"signature": signature} if signature else {}), "id": place})
             for name in ("broken", "lost_fields"):
-                rows[name] = [found for found in rows[name] if found["id"] != place]
+                rows[name] = [one for one in rows[name] if (one["id"], one.get("signature", "")) != (place, signature)]
     return rows
 
 

@@ -6,6 +6,7 @@ import unittest
 
 import scan
 from scanner import catalogue, collect, contract, record
+from scanner.canon import digest
 from stand import PROBES, Stand, answer, build, lines, needs_launcher, tool
 from tables import answer as result
 from tables import observed, refusal, said, text
@@ -77,6 +78,22 @@ FAILURES = [
     ("two failures with other words", (failed("no-answer", BETA), failed("no-connection", BETA)), seen(), seen(), []),
     ("two failures in other places", (failed("no-answer", BETA), failed("no-answer", GAMMA)), seen(), seen(), []),
 ]
+# (what the base logged, the build, the base observed again, the build observed again; None for no observation):
+# what becomes of each error the build logged and the base did not
+LOGGED = [
+    ("both errors come again", (), ("X", "Y"), (), ("X", "Y"), ["broken: error-logged X", "broken: error-logged Y"]),
+    ("one error of two comes again", (), ("X", "Y"), (), ("X",), ["broken: error-logged X", "not_checked: not-repeated Y"]),
+    ("neither comes again", (), ("X", "Y"), (), (), ["not_checked: not-repeated X", "not_checked: not-repeated Y"]),
+    ("the base logs one of the two the second time", (), ("X", "Y"), ("Y",), ("X", "Y"), ["broken: error-logged X", "not_checked: unstable-on-base Y"]),
+    ("the base logs one and the build the other", (), ("X", "Y"), ("Y",), ("Y",), ["not_checked: not-repeated X", "not_checked: unstable-on-base Y"]),
+    ("the base logs another error the second time", (), ("X",), ("Z",), ("X",), ["broken: error-logged X"]),
+    ("the build logs another error the second time", (), ("X",), (), ("X", "Z"), ["broken: error-logged X"]),
+    ("an error of the base is gone from it the second time", ("W",), ("W", "X"), (), ("X",), ["broken: error-logged X"]),
+    ("the base has no second observation", (), ("X", "Y"), None, ("X", "Y"),
+     ["not_checked: not-confirmed base no-answer X", "not_checked: not-confirmed base no-answer Y"]),
+    ("the build has no second observation", (), ("X", "Y"), (), None,
+     ["not_checked: not-confirmed head no-answer X", "not_checked: not-confirmed head no-answer Y"]),
+]
 
 
 class Confirmation(unittest.TestCase):
@@ -89,6 +106,19 @@ class Confirmation(unittest.TestCase):
         for name, failures, base, again, expected in FAILURES:
             with self.subTest(name):
                 self.assertEqual(expected, after(base, failures, again))
+
+    def test_every_error_the_build_logs_is_confirmed_by_itself(self):
+        spelled = {digest(name): name for name in "WXYZ"}
+        for name, first, build, again, repeat, expected in LOGGED:
+            with self.subTest(name):
+                base, head = seen(logged=first), seen(logged=build)
+                rows, _ = scan.differences(base, head, PLANNED)
+                self.assertEqual(["$log"], scan.candidates(rows))
+                kept = scan.confirmed(rows, base, head, *(second(None if logged is None else seen(logged=logged)) for logged in (again, repeat)))
+                told = [(name, row) for name in scan.LISTS for row in kept[name]]
+                self.assertEqual(expected, sorted(" ".join([f"{name}:", row["code"], *(row[key] for key in ("side", "reason") if key in row), spelled[row["signature"]]])
+                                                  for name, row in told))
+                self.assertEqual({("$log", "$log")}, {(row["tool"], row["id"]) for _, row in told})
 
     def test_a_second_observation_in_which_the_server_was_not_ready(self):
         early = seen(1)
@@ -121,8 +151,9 @@ class Confirmation(unittest.TestCase):
         effects = seen(wrote=True, logged=("Boom",))
         rows, _ = scan.differences(seen(), effects, PLANNED)
         self.assertEqual(["$files", "$log"], scan.candidates(rows), "what an attempt wrote and logged is looked at again as a probe is")
-        self.assertEqual(["not_checked: not-repeated $files $files", "not_checked: unstable-on-base $log $log"],
-                         lines(scan.confirmed(rows, seen(), effects, scan.Seen(seen(logged=("Other",))), scan.Seen(seen(logged=("Boom",))))))
+        self.assertEqual(["broken: error-logged $log $log", "not_checked: not-repeated $files $files"],
+                         lines(scan.confirmed(rows, seen(), effects, scan.Seen(seen(logged=("Other",))), scan.Seen(seen(logged=("Boom",))))),
+                         "the error is there in both looks at the build and in none at the base, whatever else the base logged")
 
     def test_the_result_of_a_run(self):
         empty = dict.fromkeys(scan.LISTS, [])
