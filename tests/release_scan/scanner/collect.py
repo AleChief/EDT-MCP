@@ -1,0 +1,304 @@
+"""One attempt: a new EDT with a build, in the folder and on the port of every attempt, observed by a process of its
+own, and what that process left as one observation.
+
+The folder, the port and the profile of tools are the same in every attempt of every scan, so an answer that names one
+of them does not differ between two builds for that reason. Attempts therefore come strictly one after another: the
+folder is made anew for each, and a folder or a port that another process holds stops the scan. Nothing is removed
+that this process did not make, and no free port is looked for.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from scanner import fixture
+from scanner.canon import digest
+from scanner.edt import Edt, NoLauncher, NoServer, build_of, bundles_of, java_of, listening, stop_tree
+from scanner.limits import Limits
+
+ROOT = Path(__file__).resolve().parents[1]
+E2E = ROOT.parent / "e2e"
+BOX = "release-scan-box"
+FORMAT = 1  # of a kept observation
+# The word for an attempt that ended before its first probe, by the step it ended on.
+STARTS = {"tools": "tools-list-failed", "own": "server-not-started", "load": "fixture-not-loaded", "settle": "fixture-not-settled"}
+# Not failures of a build: the scan itself cannot go on, and such an attempt is not repeated.
+STOPS = ("not-our-server", "call-not-read-only", "workspace-busy", "scanner-failed", "time-budget")
+IDENTITY = ("scanner", "edt", "bundles", "java", "machine", "image")
+_OURS: set = set()  # the folders this process made and has not removed yet
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """How one attempt ended. `status` is "complete" (it went to its end and a probe got an answer), "failed" (the
+    build or EDT: such an attempt is repeated once) or "stopped" (the scan cannot go on).
+
+    A complete attempt has its `observation`. Of any other one only this is kept: the `word` that says why, the place
+    (`id` and `tool` of the probe, or $start) and how many probes of the catalogue were left `unanswered`."""
+
+    status: str
+    word: str = ""
+    id: str = "$start"
+    tool: str = "$start"
+    unanswered: int = 0
+    observation: object = None
+
+
+def box() -> Path:
+    """The folder of every attempt."""
+    return Path(tempfile.gettempdir()).resolve() / BOX
+
+
+def free(limits: Limits, left: float) -> bool:
+    """Waits, no longer than the limit, until nothing listens on the port and nothing stands in the place of the
+    folder. A folder this process left there is removed; anything else, a link included, is not touched."""
+    place, end = box(), time.monotonic() + min(limits.free, left)
+    while True:
+        busy = listening()  # while something answers there, the folder may be in use
+        if not busy and place in _OURS:
+            leave(place)
+        if not busy and not os.path.lexists(place):
+            return True
+        if time.monotonic() > end:
+            return False
+        time.sleep(min(limits.pause, 1))
+
+
+def take() -> Path:
+    """Makes the folder of an attempt; FileExistsError when something stands in its place."""
+    place = box()
+    os.mkdir(place, 0o700)
+    _OURS.add(place)
+    return place
+
+
+def leave(place: Path) -> None:
+    if not os.path.islink(place):
+        shutil.rmtree(place, ignore_errors=True)
+    if not os.path.lexists(place):
+        _OURS.discard(place)
+
+
+def scanner_id(probes: Path) -> str:
+    """A digest of what asks the questions and reads the answers: the code of the scan, its catalogue, the list of
+    files of its fixture, and the harness and the log ratchet of the e2e suite. The port, the profile of tools and the
+    format of an observation are constants of that code."""
+    own = [ROOT / "scan.py", ROOT / "observe.py", *sorted((ROOT / "scanner").glob("*.py")), ROOT / "scanner" / "fixture.sha256",
+           E2E / "harness.py", E2E / "tools" / "test_edt_log_ratchet.py"]
+    h = hashlib.sha256()
+    for name, path in [*((path.relative_to(ROOT.parent).as_posix(), path) for path in own), ("probes.json", Path(probes))]:
+        h.update(f"{name}\0".encode() + path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def identity(home: Path, java: Path | None, probes: Path) -> dict:
+    """Everything but the build that shapes an answer. Two observations are compared only when each field is the same."""
+    return {"scanner": scanner_id(probes), "edt": build_of(home), "bundles": bundles_of(home), "java": java_of(java),
+            "machine": digest([platform.system(), platform.machine(), str(box())]),
+            "image": digest([os.environ.get("ImageOS", ""), os.environ.get("ImageVersion", "")])}
+
+
+def observation(tools: dict, probes: dict, unready: list, files: dict, log: dict) -> dict:
+    """What a complete attempt leaves to compare: the tools as scanner.contract keeps them, the record of every probe
+    by its id, the ids of the probes the server was not ready for, and the records of $files and $log."""
+    return {"tools": tools, "probes": probes, "unready": sorted(unready), "files": files, "log": log}
+
+
+def kept(seen: dict, identity: dict, revision: str) -> dict:
+    """An observation as it is kept for later scans: with what made it and the commit it is of."""
+    return {"format": FORMAT, "complete": True, "revision": revision, "identity": identity, **seen}
+
+
+def refused(saved: object, identity: dict, revision: str, planned: list) -> tuple:
+    """Why a kept observation cannot stand for the base of this scan: the names of what does not fit, none when it
+    can. It must be the observation of a complete attempt, of the commit the scan compares with, made the same way:
+    every field of the identity the same."""
+    if not isinstance(saved, dict) or saved.get("format") != FORMAT:
+        return ("format",)
+    made = saved.get("identity") if isinstance(saved.get("identity"), dict) else {}
+    found = [name for name in IDENTITY if made.get(name) != identity[name]]
+    if saved.get("revision") != revision:
+        found.append("revision")
+    if saved.get("complete") is not True or not whole(saved, planned):
+        found.append("complete")
+    return tuple(found)
+
+
+def whole(seen: dict, planned: list) -> bool:
+    """Whether an observation holds what a complete attempt leaves: the tools, a record or `unready` for every probe of
+    the catalogue and for no other, an answer among them, and the two records of the side effects."""
+    tools, probes, unready = seen.get("tools"), seen.get("probes"), seen.get("unready")
+    if not isinstance(tools, dict) or not tools or not isinstance(probes, dict) or not isinstance(unready, list):
+        return False
+    if not all(isinstance(entry, dict) and isinstance(entry.get("tree"), dict) and all(isinstance(entry.get(name), str) for name in ("fc", "fr")) for entry in tools.values()):
+        return False
+    if sorted([*probes, *unready]) != sorted(probe.id for probe in planned):
+        return False
+    if not all(isinstance(made, dict) and {"outcome", "kinds", "data", "unread", "fc", "fr"} <= made.keys() for made in probes.values()):
+        return False
+    files, log = seen.get("files"), seen.get("log")
+    if not isinstance(files, dict) or not {"wrote", "fc"} <= files.keys() or not isinstance(log, dict) or not isinstance(log.get("signatures"), list) or "fc" not in log:
+        return False
+    return any(made["outcome"] == "answer" for made in probes.values())
+
+
+def warm_up(home: Path, java: Path | None, planned: list, limits: Limits, left: float) -> Attempt | None:
+    """Lets a freshly installed EDT resolve its bundles before its first attempt; None when it did.
+
+    The start that resolves them fills the registry of extensions in another order than the later ones, and the first
+    attempt would differ from the rest. What was resolved is kept only for a start with the same command and
+    environment, so this is the start of an attempt with one option more, in the same folder."""
+    if not free(limits, left):
+        return Attempt("stopped", "workspace-busy")
+    try:
+        place = take()
+    except FileExistsError:
+        return Attempt("stopped", "workspace-busy")
+    edt, code, waited = None, None, max(0.0, min(limits.start, left))
+    try:
+        edt = Edt(home, place, java, only_initialize=True)
+        code = edt.proc.wait(waited)
+    except (NoLauncher, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if edt:
+            edt.stop()
+        leave(place)
+    if code == 0:
+        return None
+    return Attempt("stopped", "time-budget") if code is None and waited < limits.start else Attempt("failed", "server-not-started", unanswered=len(planned))
+
+
+def attempt(home: Path, java: Path | None, probes: Path, planned: list, limits: Limits, left: float, anchor: dict | None = None, evidence: Path | None = None) -> Attempt:
+    """One attempt: EDT on a new workspace with a new copy of the fixture, and one process that observes it.
+
+    `left` is what the budget of the run still allows, `anchor` the tools of the build this one is compared with.
+    `evidence` is a folder for what the attempt wrote, for the person at this machine: nothing of it is filtered."""
+    end = time.monotonic() + left
+    if not free(limits, left):
+        return Attempt("stopped", "workspace-busy")
+    try:
+        place = take()
+    except FileExistsError:
+        return Attempt("stopped", "workspace-busy")
+    edt = None
+    try:
+        try:
+            edt = Edt(home, place, java)
+            edt.wait(max(0.0, min(limits.start, end - time.monotonic())), limits.pause)
+        except (NoLauncher, NoServer):
+            return Attempt("stopped", "time-budget") if time.monotonic() > end else Attempt("failed", "server-not-started", unanswered=len(planned))
+        fixture.write(edt.files)
+        return observed(edt, probes, planned, limits, end, anchor)
+    finally:
+        if edt:
+            edt.stop()
+        if evidence:
+            evidence.mkdir(parents=True, exist_ok=True)
+            for name in ("edt.log", "worker.log", "observed.jsonl"):
+                if (place / name).is_file():
+                    shutil.copy(place / name, evidence / name)
+        leave(place)
+
+
+def observed(edt: Edt, probes: Path, planned: list, limits: Limits, end: float, anchor: dict | None) -> Attempt:
+    """What the observing process wrote about this EDT, read as one attempt."""
+    lines = edt.box / "observed.jsonl"
+    lines.touch()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MCP_", "EDT_MCP_", "E2E_"))}
+    env.update(MCP_HOST="127.0.0.1", MCP_PORT=str(edt.port), MCP_CALL_TIMEOUT=str(limits.call), E2E_BUILDING_RETRY_TIMEOUT=str(math.ceil(limits.building)),
+               EDT_MCP_EDT_WORKSPACE=str(edt.ws), EDT_MCP_ALLOWED_ROOTS=edt.roots, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    cmd = [sys.executable, str(ROOT / "observe.py"), "--workspace", str(edt.ws), "--files", str(edt.files), "--probes", str(probes), "--out", str(lines), "--limits", limits.told()]
+    if anchor is not None:
+        (edt.box / "anchor.json").write_text(json.dumps(anchor), encoding="utf-8")
+        cmd += ["--anchor", str(edt.box / "anchor.json")]
+    with open(edt.box / "worker.log", "wb") as log:  # never printed: a traceback may quote an answer
+        worker = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=os.name != "nt")
+    try:
+        why = watch(worker, lines, end, limits)
+    finally:
+        if worker.poll() is None:
+            stop_tree(worker)
+    return read(lines.read_text(encoding="utf-8"), why, planned)
+
+
+def watch(worker: subprocess.Popen, lines: Path, end: float, limits: Limits) -> str:
+    """Waits for the observing process. The word that says why it has to be stopped, or an empty one when it ended by
+    itself: it wrote nothing for longer than a call, its repeats and the job it became may take, or the budget is out."""
+    size, moved = -1, time.monotonic()
+    while True:
+        try:
+            worker.wait(min(0.5, max(limits.pause, 0.01)))
+            return "" if worker.returncode == 0 else "scanner-failed"
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        if lines.stat().st_size != size:
+            size, moved = lines.stat().st_size, now
+        if now > end:
+            return "time-budget"
+        if now - moved > limits.stall:
+            return "no-answer"
+
+
+def read(text: str, why: str, planned: list) -> Attempt:
+    """The lines of the observing process as one attempt. It is complete only with its last line and an answered
+    probe: nothing is concluded from the absence of a line that says it failed.
+
+    An attempt that ended before its first probe failed on $start, with the word of the step; one that got no answer
+    at all did not load its fixture either. Later the place is the probe asked last, and after the last probe the
+    last probe of the catalogue; the word is `no-answer` when a call ran out of time and `no-connection` for anything
+    else that cut the attempt."""
+    tools, probes, unready, files, log = {}, {}, [], None, None
+    phase, asked, stop, ended, told = "tools", "", "", False, 0
+    for line in text.splitlines():
+        try:
+            fact = json.loads(line)
+        except ValueError:
+            break  # the process was stopped in the middle of a line
+        kind = fact.get("kind")
+        if kind == "phase":
+            phase = fact["name"]
+        elif kind == "tools":
+            tools = fact["tools"]
+        elif kind == "call":
+            asked = fact["id"]
+        elif kind == "probe":
+            told += 1
+            if fact.get("unready"):
+                unready.append(fact["id"])
+            else:
+                probes[fact["id"]] = fact["record"]
+        elif kind == "files":
+            files = fact["record"]
+        elif kind == "log":
+            log = fact["record"]
+        elif kind == "stop":
+            stop = fact["code"]
+        ended = kind == "end"
+    code = why or stop or ("" if ended else "scanner-failed")
+    if code in STOPS:
+        return Attempt("stopped", code)
+    if not code:
+        seen = observation(tools, probes, unready, files or {}, log or {})
+        if whole(seen, planned):
+            return Attempt("complete", observation=seen)
+        if files is None or log is None or sorted([*probes, *unready]) != sorted(probe.id for probe in planned):
+            return Attempt("stopped", "scanner-failed")  # the process said it ended and did not write what an attempt leaves
+        return Attempt("failed", "fixture-not-loaded", unanswered=len(planned))
+    if phase in STARTS:
+        return Attempt("failed", STARTS[phase], unanswered=len(planned))
+    by_id = {probe.id: probe for probe in planned}
+    last = planned[-1] if phase == "end" or asked not in by_id else by_id[asked]
+    return Attempt("failed", "no-answer" if code == "no-answer" else "no-connection", last.id, last.tool, len(planned) - told)
