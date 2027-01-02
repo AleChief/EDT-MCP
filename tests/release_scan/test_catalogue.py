@@ -30,6 +30,16 @@ KEYS = {
     ("validate_query", "/sources/*/availableFields"): ("name",),
     ("validate_query", "/unresolvedSources"): ("source", "offset"),
 }
+# The arrays whose order is compared. In every attempt of the pilot, sixty of them with the probes asked forward and
+# backward, each came in one order, and some probe of its tool filled it with two items or more.
+ORDERED = {
+    ("get_content_assist", "/proposals"), ("get_event_log", "/events"), ("get_outgoing_structures", "/structures"), ("list_projects", "/projects"),
+    ("list_toolsets", "/toolsets"), ("project_checks", "/checks"), ("template_content", "/template/areas"), ("template_content", "/template/cells"),
+    ("validate_query", "/issues"), ("validate_query", "/sources"), ("validate_query", "/sources/*/availableFields"),
+}
+UNORDERED = {("get_project_errors", "/problems")}  # another order in almost every attempt
+# The rest never held two items in the pilot: no order of theirs was seen, so none is asked of a build.
+UNSEEN = set(KEYS) - ORDERED - UNORDERED
 
 GOOD = {"probes": [
     {"id": "validate_query.queryText", "tool": "validate_query", "args": {"projectName": "Demo", "queryText": "SELECT 1"},
@@ -142,7 +152,7 @@ class Catalogue(unittest.TestCase):
         self.assertEqual({"get_project_errors.limit", "get_project_errors.offset", "get_project_errors.responseFormat"},
                          {p.id for p in probes if p.unread_ignored})
         self.assertEqual({"get_project_errors.objectFqns": {("problems",)}}, {p.id: set(p.unordered) for p in probes if p.unordered})
-        self.assertFalse([p.id for p in probes if p.ordered or p.volatile or p.unjudged or p.exact])
+        self.assertFalse([p.id for p in probes if p.volatile or p.unjudged or p.exact])
 
     def test_one_place_of_a_tool_has_one_key(self):
         declared = {}
@@ -150,6 +160,16 @@ class Catalogue(unittest.TestCase):
             for place, fields in probe.identity.items():
                 declared.setdefault((probe.tool, pointer(place)), set()).add(fields)
         self.assertEqual({at: {fields} for at, fields in KEYS.items()}, declared)
+
+    def test_one_place_of_a_tool_has_one_order(self):
+        declared = {}
+        for probe in catalogue.load():
+            self.assertLessEqual(probe.ordered | probe.unordered, set(probe.identity), probe.id)
+            for place in probe.identity:
+                said = "ordered" if place in probe.ordered else "unordered" if place in probe.unordered else "unseen"
+                declared.setdefault((probe.tool, pointer(place)), set()).add(said)
+        self.assertEqual(6, len(UNSEEN))
+        self.assertEqual({**{at: {"ordered"} for at in ORDERED}, **{at: {"unordered"} for at in UNORDERED}, **{at: {"unseen"} for at in UNSEEN}}, declared)
 
 
 if __name__ == "__main__":

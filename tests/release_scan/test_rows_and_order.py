@@ -1,7 +1,9 @@
 """The items of an array: told apart by a key, counted when they share one, and put in an order or not."""
 
+import json
 import unittest
 
+from scanner import catalogue
 from tables import Case, answer, run
 
 A = {"line": 1, "code": "A", "sev": "error"}
@@ -32,8 +34,19 @@ def but(item: dict, **changed: object) -> dict:
 
 
 SOURCES = {"sources": [{"name": "T", "fields": [{"name": "f1", "type": "N"}, {"name": "f2", "type": "S"}]}, {"name": "U", "fields": [{"name": "f1", "type": "N"}]}]}
+EVENTS = [{"date": f"2026-01-0{day}T10:00:00", "event": "_$Data$_.Update", "user": "one"} for day in (3, 2, 1)]
+
+
+def of_the_scan(probe: str) -> dict:
+    """What the catalogue of the scan declares for the answer to one of its probes."""
+    return next(entry["json"] for entry in json.loads(catalogue.FILE.read_text(encoding="utf-8"))["probes"] if entry["id"] == probe)
+
 
 CASES = [
+    Case("the events in another order than the call asked for, by the catalogue of the scan", answer({"events": EVENTS}),
+         (answer({"events": EVENTS[::-1]}), ["broken: order-changed /events"]),
+         (answer({"events": EVENTS[:2]}), [lost(1, field="/events")]),
+         json=of_the_scan("get_event_log.order")),
     Case("an order the probe asks to compare", issues(A, B, C),
          (issues(B, A, C), ["broken: order-changed /issues"]),
          (issues(C, B, A), ["broken: order-changed /issues"]),
