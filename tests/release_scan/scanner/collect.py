@@ -272,10 +272,10 @@ def read(text: str, why: str, planned: list) -> Attempt:
     """The lines of the observing process as one attempt. It is complete only with its last line and an answered
     probe: nothing is concluded from the absence of a line that says it failed.
 
-    An attempt that ended before its first probe failed on $start, with the word of the step; one that got no answer
-    at all did not load its fixture either. Later the place is the probe asked last, and after the last probe the
-    last probe of the catalogue; the word is `no-answer` when a call ran out of time and `no-connection` for anything
-    else that cut the attempt."""
+    An attempt that ended before the step of its probes failed on $start, with the word of the step; one that got no
+    answer at all did not load its fixture either. Later the place is the probe asked last: the first probe of the
+    catalogue when none was asked yet, and the last one after the last probe. The word is `no-answer` when a call ran
+    out of time and `no-connection` for anything else that cut the attempt."""
     tools, probes, unready, unchecked, files, log = {}, {}, [], [], None, None
     phase, asked, stop, ended, told = "tools", "", "", False, 0
     for line in text.splitlines():
@@ -318,5 +318,5 @@ def read(text: str, why: str, planned: list) -> Attempt:
     if phase in STARTS:
         return Attempt("failed", STARTS[phase], unanswered=len(planned))
     by_id = {probe.id: probe for probe in planned}
-    last = planned[-1] if phase == "end" or asked not in by_id else by_id[asked]
+    last = planned[-1] if phase == "end" else by_id.get(asked, planned[0])
     return Attempt("failed", "no-answer" if code == "no-answer" else "no-connection", last.id, last.tool, len(planned) - told)

@@ -5,13 +5,68 @@ import dataclasses
 import json
 import unittest
 
-from stand import LIMITS, Stand, answer, build, needs_launcher
+from scanner import catalogue, collect
+from stand import LIMITS, PROBES, Stand, answer, build, needs_launcher
+from test_confirmation import seen
 
 SHORT = dataclasses.replace(LIMITS, call=1)  # how long a call that never answers is waited for
 HANGS, DROPS, DIES = ({"calls": {"beta": {"does": does}}} for does in ("hang", "drop", "die"))
 NO_START = {"start": "die"}
 REFUSES = {**answer(text="No such module"), "result": {**answer(text="No such module")["result"], "isError": True}}
 INVALID = {"error": {"code": -32602, "message": "Invalid params"}}
+
+
+PLANNED = catalogue.check({"probes": PROBES})
+ALPHA, BETA, GAMMA = PLANNED
+SEEN = seen()
+
+
+def phase(name: str) -> dict:
+    return {"kind": "phase", "name": name}
+
+
+def call(place: str, tool: str) -> dict:
+    return {"kind": "call", "id": place, "tool": tool}
+
+
+def asked(probe: catalogue.Probe) -> list:
+    """The lines of a probe that was asked and answered."""
+    return [call(probe.id, probe.tool), {"kind": "probe", "id": probe.id, "tool": probe.tool, "record": SEEN["probes"][probe.id]}]
+
+
+STARTED = [phase("tools"), {"kind": "tools", "tools": SEEN["tools"]}, phase("own"), call("$own", "get_project_errors"), phase("load"),
+           call("$load", "import_configuration_from_xml"), phase("settle"), call("$settle", "list_projects"), phase("probes")]
+ENDED = [phase("end"), {"kind": "files", "record": SEEN["files"]}, {"kind": "log", "record": SEEN["log"]}, call("$own", "get_project_errors")]
+# (where the observing process was when the attempt was cut, what it had written, the place of the failure, the probes left)
+PLACES = [
+    ("the tools were being listed", STARTED[:1], "$start", 3),
+    ("the server was being asked whose it is", STARTED[:4], "$start", 3),
+    ("the fixture was being loaded", STARTED[:6], "$start", 3),
+    ("the fixture was settling", STARTED[:8], "$start", 3),
+    ("no probe was asked yet", STARTED, "alpha.count", 3),
+    ("the first probe was being asked", [*STARTED, call(ALPHA.id, ALPHA.tool)], "alpha.count", 3),
+    ("the first probe was answered", [*STARTED, *asked(ALPHA)], "alpha.count", 2),
+    ("the second probe was being asked", [*STARTED, *asked(ALPHA), call(BETA.id, BETA.tool)], "beta.named", 2),
+    ("the last probe was being asked", [*STARTED, *asked(ALPHA), *asked(BETA), call(GAMMA.id, GAMMA.tool)], "gamma.all", 1),
+    ("every probe was answered", [*STARTED, *asked(ALPHA), *asked(BETA), *asked(GAMMA), *ENDED], "gamma.all", 0),
+]
+
+
+class WhereAnAttemptFailed(unittest.TestCase):
+    def test_where_an_attempt_failed(self):
+        for name, facts, place, left in PLACES:
+            written = "".join(json.dumps(fact) + "\n" for fact in facts)
+            tool = place if place == "$start" else place.split(".")[0]
+            for why, stop, word in (("no-answer", "", "no-answer"), ("", "no-connection", "no-connection"), ("", "refused", "no-connection")):
+                with self.subTest(name, why=why, stop=stop):
+                    text = written + (json.dumps({"kind": "stop", "code": stop}) + "\n" if stop else "")
+                    ended = collect.read(text, why, PLANNED)
+                    if place == "$start":
+                        word = collect.STARTS[facts[-1]["name"] if facts[-1]["kind"] == "phase" else facts[-2]["name"]]
+                    self.assertEqual(("failed", word, place, tool, left), (ended.status, ended.word, ended.id, ended.tool, ended.unanswered))
+        whole = "".join(json.dumps(fact) + "\n" for fact in [*STARTED, *asked(ALPHA), *asked(BETA), *asked(GAMMA), *ENDED, {"kind": "end"}])
+        self.assertEqual(("complete", SEEN), (collect.read(whole, "", PLANNED).status, collect.read(whole, "", PLANNED).observation))
+        self.assertEqual(("stopped", "scanner-failed"), (collect.read(whole[:-20], "", PLANNED).status, collect.read(whole[:-20], "", PLANNED).word), "a last line that was cut")
 
 
 @needs_launcher
