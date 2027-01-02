@@ -13,10 +13,56 @@ GATE = "e2e-tests.yml"
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
 
-def permissions(block: str, indent: str) -> dict:
-    """The permissions a workflow (indent '') or a job (indent '    ') states."""
-    found = re.search(rf"^{indent}permissions:\n((?:{indent}  \S.*\n)+)", block, re.MULTILINE)
-    return dict(re.findall(r"^\s+([\w-]+):\s*([\w-]+)", found[1], re.MULTILINE)) if found else {}
+def permissions(block: str, indent: str) -> object:
+    """The permissions a workflow (indent '') or a job (indent '    ') states: the level of each scope it names, or
+    the one level it gives every scope (`read-all`, `write-all`). None when it states none."""
+    every = re.search(rf"^{indent}permissions:[ \t]*(read-all|write-all|\{{\}})[ \t]*(?:#.*)?$", block, re.MULTILINE)
+    if every:
+        return {} if every[1] == "{}" else every[1].split("-")[0]
+    found = re.search(rf"^{indent}permissions:[ \t]*(?:#.*)?\n((?:{indent}  \S.*\n)+)", block, re.MULTILINE)
+    return dict(re.findall(r"^\s+([\w-]+):\s*([\w-]+)", found[1], re.MULTILINE)) if found else None
+
+
+def granted(source: str) -> list:
+    """What each job of a workflow that calls the gate may do. A job that states its permissions has those alone:
+    what the workflow states is for the jobs that state none."""
+    jobs = re.split(r"(?m)^  (?=[\w-]+:[ \t]*(?:#.*)?$)", source.split("\njobs:\n", 1)[1])
+    calling = [body for body in jobs if f"uses: ./.github/workflows/{GATE}" in body]
+    return [next((held for held in (permissions(body, "    "), permissions(source, "")) if held is not None), {}) for body in calling]
+
+
+def level(held: object, scope: str) -> int:
+    """How much of a scope permissions give: what they state for it, and nothing when they do not name it."""
+    return LEVELS[held if isinstance(held, str) else held.get(scope, "none")]  # type: ignore[attr-defined]
+
+
+CALLER = """\
+name: A caller
+on: [push]
+%s
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps: []
+  e2e:
+%s    uses: ./.github/workflows/e2e-tests.yml
+    with:
+      edt: "2026.2"
+"""
+BOTH = "permissions:\n  contents: read\n  actions: read # a comment\n"
+# (what a caller states, for the workflow and for the job that calls the gate; what that job may do: actions, contents)
+STATED = [
+    ("the workflow grants both and the job states nothing", BOTH, "", (1, 1)),
+    ("the workflow grants both and the job states less: the job has what it states alone", BOTH, "    permissions:\n      contents: read\n", (0, 1)),
+    ("the workflow grants less and the job states both", "permissions:\n  contents: read\n", "    permissions:\n      contents: write\n      actions: read\n", (1, 2)),
+    ("the job states that it may do nothing", BOTH, "    permissions: {}\n", (0, 0)),
+    ("the job may read everything", "permissions:\n  contents: read\n", "    permissions: read-all\n", (1, 1)),
+    ("the workflow may write everything", "permissions: write-all # whatever\n", "", (2, 2)),
+    ("neither states any: what the repository gives is not known here, and what another job states is not its", "", "", (0, 0)),
+]
 
 
 class ReleaseScanCallersTest(unittest.TestCase):
@@ -29,10 +75,18 @@ class ReleaseScanCallersTest(unittest.TestCase):
         callers = [file for file in sorted(WORKFLOWS.glob("*.yml")) if f"uses: ./.github/workflows/{GATE}" in file.read_text(encoding="utf-8")]
         self.assertGreaterEqual(len(callers), 3, "the gate is called once for each EDT and once with LanguageTool")
         for file in callers:
-            granted = permissions(file.read_text(encoding="utf-8"), "")
-            for scope, level in asked.items():
-                with self.subTest(caller=file.name, scope=scope):
-                    self.assertGreaterEqual(LEVELS[granted.get(scope, "none")], LEVELS[level], f"{file.name} must grant `{scope}: {level}`, or it does not start")
+            calling = granted(file.read_text(encoding="utf-8"))
+            self.assertTrue(calling, f"{file.name} has a job that calls the gate")
+            for held in calling:
+                for scope, wanted in asked.items():
+                    with self.subTest(caller=file.name, scope=scope):
+                        self.assertGreaterEqual(level(held, scope), LEVELS[wanted], f"{file.name} must grant `{scope}: {wanted}` to the job that calls the gate, or it does not start")
+
+    def test_a_job_that_states_its_permissions_has_those_alone(self):
+        for name, workflow, job, expected in STATED:
+            with self.subTest(name):
+                held = granted(CALLER % (workflow, job))
+                self.assertEqual([expected], [(level(one, "actions"), level(one, "contents")) for one in held])
 
     def test_the_scan_runs_where_one_caller_asks_for_it(self):
         gate = (WORKFLOWS / GATE).read_text(encoding="utf-8")
