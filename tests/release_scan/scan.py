@@ -19,12 +19,14 @@ the base stands for its first observation when it was made the same way; the bas
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
 import sys
 import time
 import traceback
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
@@ -34,7 +36,7 @@ if sys.version_info < (3, 9):
 
 from scanner import catalogue, collect, compare, contract, record, release
 from scanner.canon import canon
-from scanner.edt import NoLauncher
+from scanner.edt import NoLauncher, bundles_of
 from scanner.limits import Limits
 
 HERE = Path(__file__).resolve().parent
@@ -46,6 +48,21 @@ PLENTY = 1.5  # an attempt is not begun with less of the budget left than this m
 
 class Stopped(Exception):
     """The scan cannot go on; the argument is the code the result names the reason by. Not a failure of a build."""
+
+
+@contextlib.contextmanager
+def stops() -> Iterator[None]:
+    """Whatever goes wrong inside and is not a failure of a build stops the scan: Stopped with its code."""
+    try:
+        yield
+    except Stopped:
+        raise
+    except release.Unavailable as unavailable:
+        raise Stopped(str(unavailable)) from None
+    except NoLauncher:
+        raise Stopped("edt-not-given") from None
+    except Exception as error:  # noqa: BLE001 - told by type and place: the text may quote an answer or a path
+        raise Stopped(failure(error)) from None
 
 
 @dataclass(frozen=True)
@@ -208,6 +225,7 @@ class Side:
     name: str
     build: object  # X.Y.Z, a p2 folder or a zip; None when the run was given no such build
     home: object = None  # the copy of EDT with the build, once it is installed
+    bundles: str = ""  # what that copy is made of beside the build
     warm: bool = False
 
 
@@ -243,12 +261,25 @@ class Scan:
             raise Stopped("time-budget")
         return left
 
-    def attempt(self, side: Side, anchor: object) -> collect.Attempt:
-        """One attempt of a side. Each of its steps is told what is left of the budget when it begins, and none is
-        begun with too little: the installation of the plugin, the start that warms EDT up, the attempt itself."""
+    def copy(self, side: Side) -> Side:
+        """The side with its copy of EDT, the build installed in it; made once. What EDT is made of is read in the
+        copy: installing a build, the p2 director may swap bundles of EDT itself, and not the same ones for each."""
         if side.home is None:
             site, _ = release.plugin(side.build, self.cache)  # type: ignore[arg-type]
             side.home = release.with_plugin(self.edt, site, self.cache / f"run-{side.name}", self.java, time.monotonic() + self.left(), self.limits)
+            side.bundles = bundles_of(side.home)  # type: ignore[arg-type]
+        return side
+
+    def made(self) -> dict:
+        """What makes an observation of this scan beside the build: `wanted`, with EDT as it is made in the copy the
+        build under test runs in."""
+        with stops():
+            return {**self.wanted, "bundles": self.copy(self.sides["head"]).bundles}
+
+    def attempt(self, side: Side, anchor: object) -> collect.Attempt:
+        """One attempt of a side. Each of its steps is told what is left of the budget when it begins, and none is
+        begun with too little: the installation of the plugin, the start that warms EDT up, the attempt itself."""
+        self.copy(side)
         left = self.left()
         self.attempts += 1
         began = self.clock()  # type: ignore[operator]
@@ -267,7 +298,7 @@ class Scan:
         """One observation of a side: an attempt, and one more when it failed. Whatever is not a failure of the build
         stops the scan: Stopped with its code."""
         failed: list = []
-        try:
+        with stops():
             while len(failed) < 2:
                 seen = self.attempt(self.sides[name], anchor)
                 if seen.status == "stopped":
@@ -275,14 +306,6 @@ class Scan:
                 if seen.status == "complete":
                     return Seen(seen.observation, tuple(failed))
                 failed.append(seen)
-        except Stopped:
-            raise
-        except release.Unavailable as unavailable:
-            raise Stopped(str(unavailable)) from None
-        except NoLauncher:
-            raise Stopped("edt-not-given") from None
-        except Exception as error:  # noqa: BLE001 - told by type and place: the text may quote an answer or a path
-            raise Stopped(failure(error)) from None
         return Seen(None, tuple(failed), failed[-1].word)
 
     def retried(self, name: str, seen: Seen) -> None:
@@ -309,6 +332,8 @@ class Scan:
         except Stopped as stopped:
             self.rows["not_checked"].append({"code": str(stopped)})
             recorded = False
+        if len({side.bundles for side in self.sides.values() if side.home is not None}) > 1:
+            self.rows["not_checked"].append({"code": "bundles-mismatch"})  # the two builds ran in EDTs made of different bundles
         result = verdict(self.rows, recorded)
         self.write(result)
         return result
@@ -321,7 +346,7 @@ class Scan:
             self.unreached("head", seen)
             return False
         self.args.record.parent.mkdir(parents=True, exist_ok=True)
-        self.args.record.write_text(json.dumps(collect.kept(seen.observation, self.wanted, self.args.head_name), separators=(",", ":"), sort_keys=True), encoding="utf-8")
+        self.args.record.write_text(json.dumps(collect.kept(seen.observation, self.made(), self.args.head_name), separators=(",", ":"), sort_keys=True), encoding="utf-8")
         return True
 
     def base(self) -> object:
@@ -332,7 +357,7 @@ class Scan:
                 saved = json.loads(self.args.saved_base.read_text(encoding="utf-8"))
             except (OSError, ValueError, RecursionError):
                 saved = None
-            why = collect.refused(saved, self.wanted, self.args.base_name, self.planned)
+            why = collect.refused(saved, self.made(), self.args.base_name, self.planned)
             if not why:
                 self.baseline = "kept"
                 return saved

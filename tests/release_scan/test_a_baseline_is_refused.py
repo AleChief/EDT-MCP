@@ -6,19 +6,62 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import scan
-from scanner import catalogue, collect
-from stand import FAKE, PROBES, Stand, answer, build, needs_launcher, tool
+from scanner import catalogue, collect, edt
+from stand import FAKE, PROBES, Stand, answer, build, lines, needs_launcher, tool
 from test_an_attempt_and_its_stops import EARLY
 from test_confirmation import seen
 
 PLANNED = catalogue.check({"probes": PROBES})
 IDENTITY = {"scanner": "5ca11e5ca11e0001", "edt": "2026.2.1", "bundles": "b0bb1e5b0bb1e500", "java": "25", "machine": "ac1d0ac1d0ac1d00", "image": "1a6e1a6e1a6e1a6e"}
 KEPT = collect.kept(seen(), IDENTITY, "b0")
+
+
+# What an EDT is made of, as bundles.info lists it: the name and the version of each bundle.
+EDT = ["org.eclipse.core.runtime,3.30.0", "com._1c.g5.v8.dt.core,28.0.0", "org.apache.lucene.core,9.1.0"]
+SWAPPED = [*EDT[:2], "org.apache.lucene.core,9.2.0"]  # the p2 director took another version of a third-party bundle
+CHANGED = "broken: value-changed alpha 1 alpha.count /n"
+MISMATCH = "not_checked: bundles-mismatch"
+
+
+def with_build(version: str, made_of: list = EDT) -> list:
+    """The bundles of a copy of EDT with a build of the plugin in it."""
+    return [*made_of, *(f"{name},{version}" for name in ("com.ditrix.edt.mcp.server", "com.ditrix.edt.mcp.server.semantic", "com.ditrix.edt.mcp.server.semantic.api"))]
+
+
+def listed(home: Path, bundles: list) -> Path:
+    """An EDT in `home` with these bundles in its bundles.info."""
+    info = home / "configuration" / "org.eclipse.equinox.simpleconfigurator" / "bundles.info"
+    info.parent.mkdir(parents=True)
+    info.write_text("#version=1\n" + "".join(f"{bundle},plugins/a.jar,4,false\n" for bundle in bundles), encoding="utf-8")
+    return home
+
+
+def played(folder: Path, options: list, copies: dict, attempts: dict) -> tuple:
+    """(the result, what was printed) of scan.main() with the test in place of the p2 director and of EDT: `copies`
+    are the bundles the director leaves in the copy of EDT of a side, `attempts` the observations of a side, one for
+    each attempt of it. Nothing is started."""
+    def installed(home: Path, site: Path, dest: Path, *more: object) -> Path:
+        shutil.copytree(home / "plugins", dest / "edt" / "plugins")
+        return listed(dest / "edt", copies[dest.name[len("run-"):]])
+
+    def attempted(home: Path, *more: object) -> collect.Attempt:
+        return collect.Attempt("complete", observation=attempts[home.parent.name[len("run-"):]].pop(0))
+
+    folder.mkdir()
+    (folder / "probes.json").write_text(json.dumps({"probes": PROBES}), encoding="utf-8")
+    argv = ["--edt", str(FAKE), "--head", "p2", "--probes", str(folder / "probes.json"), "--out", str(folder / "result.json"), "--cache", str(folder / "cache"), *options]
+    with contextlib.redirect_stdout(io.StringIO()) as said, unittest.mock.patch.object(scan.release, "plugin", lambda spec, cache: (Path(spec), "")), \
+            unittest.mock.patch.object(scan.release, "with_plugin", installed), unittest.mock.patch.object(scan.collect, "warm_up", lambda *steps: None), \
+            unittest.mock.patch.object(scan.collect, "attempt", attempted):
+        scan.main(argv)
+    return json.loads((folder / "result.json").read_text(encoding="utf-8")), said.getvalue()
 
 
 def but(change: object) -> dict:
@@ -91,6 +134,40 @@ class ABaselineIsRefused(unittest.TestCase):
                 else:
                     self.assertTrue(taken)
 
+    def test_what_an_edt_is_made_of_beside_the_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            made = {name: edt.bundles_of(listed(Path(folder) / name, bundles)) for name, bundles in (
+                ("the EDT", EDT), ("with a build", with_build("1.0.0")), ("with another build", with_build("1.0.1")), ("with a swapped bundle", with_build("1.0.0", SWAPPED)),
+                ("with one bundle more", with_build("1.0.0", [*EDT, "org.apache.commons.io,2.15.0"])), ("with a bundle named almost as the build", [*EDT, "com.ditrix.edt.mcp.serverless,1.0.0"]))}
+            self.assertEqual(1, len({made[name] for name in ("the EDT", "with a build", "with another build")}), "a build changes nothing of what EDT is made of beside it")
+            self.assertEqual(4, len(set(made.values())), "a bundle of EDT or of a third party that is another one does")
+            self.assertEqual(edt.bundles_of(Path(folder) / "no such EDT"), edt.bundles_of(FAKE))
+
+    def test_what_edt_is_made_of_is_read_in_the_copy_with_the_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, kept = Path(folder), Path(folder) / "kept.json"
+            with self.subTest("a push to master keeps what its copy of EDT is made of"):
+                document, _ = played(root / "kept", ["--record", str(kept), "--head-name", "b0"], {"head": with_build("1.0.0")}, {"head": [seen()]})
+                self.assertEqual(("recorded", []), (document["scan"]["result"], lines(document)))
+                self.assertEqual(edt.bundles_of(listed(root / "edt", EDT)), json.loads(kept.read_text(encoding="utf-8"))["identity"]["bundles"])
+            saved = ["--saved-base", str(kept), "--base-name", "b0"]
+            # (the scan, its options, the bundles of each copy, the observations, the result, whether the kept one stood for the base, the rows)
+            for number, (name, options, copies, attempts, result, baseline, expected) in enumerate((
+                    ("another build in a copy made of the same", saved, {"head": with_build("1.0.1")}, {"head": [seen()]}, "clean", "kept", []),
+                    ("the director swapped a bundle in the copy of the build", [*saved, "--base", "p2"], {"head": with_build("1.0.1", SWAPPED), "base": with_build("1.0.0")},
+                     {"head": [seen()], "base": [seen()]}, "incomplete", "rescanned", [MISMATCH]),
+                    ("and in the copy of the base too", [*saved, "--base", "p2"], {"head": with_build("1.0.1", SWAPPED), "base": with_build("1.0.0", SWAPPED)},
+                     {"head": [seen()], "base": [seen()]}, "clean", "rescanned", []),
+                    ("and there is no build of the base", saved, {"head": with_build("1.0.1", SWAPPED)}, {"head": [seen()]}, "incomplete", "", ["not_checked: baseline-missing"]),
+                    ("two builds in copies that differ: what was compared stays", ["--base", "p2"], {"head": with_build("1.0.1", SWAPPED), "base": with_build("1.0.0")},
+                     {"head": [seen(2), seen(2)], "base": [seen(1), seen(1)]}, "problems", "rescanned", [CHANGED, MISMATCH]),
+                    ("the copy of the base, made only to confirm, differs", [*saved, "--base", "p2"], {"head": with_build("1.0.1"), "base": with_build("1.0.0", SWAPPED)},
+                     {"head": [seen(2), seen(2)], "base": [seen(1)]}, "problems", "kept", [CHANGED, MISMATCH]))):
+                with self.subTest(name):
+                    document, said = played(root / str(number), options, copies, attempts)
+                    self.assertEqual((result, baseline, expected), (document["scan"]["result"], document["scan"].get("baseline", ""), lines(document)))
+                    self.assertEqual(baseline != "kept" and "--saved-base" in options, "not used: bundles" in said)
+
     def test_what_makes_an_observation(self):
         with tempfile.TemporaryDirectory() as folder:
             probes, other = Path(folder) / "probes.json", Path(folder) / "other.json"
@@ -138,6 +215,11 @@ class ABaselineInAScan(unittest.TestCase):
                 self.assertEqual((0, "clean", [], "rescanned"), (run.code, run.result, run.lines, run.document["scan"]["baseline"]))
                 self.assertIn("unready", run.said)
                 self.assertEqual(1, len(run.journal("base", "start")))
+            with self.subTest("the director left the copy of the build made of something else than the copy of the base"):
+                run = stand.scan(build(bundles=["org.apache.lucene.core,9.2.0", "com.ditrix.edt.mcp.server,1.0.1"]), build(bundles=["org.apache.lucene.core,9.1.0", "com.ditrix.edt.mcp.server,1.0.0"]))
+                self.assertEqual((3, "incomplete", ["not_checked: bundles-mismatch"]), (run.code, run.result, run.lines))
+                run = stand.scan(build(bundles=["org.apache.lucene.core,9.1.0", "com.ditrix.edt.mcp.server,1.0.1"]), build(bundles=["org.apache.lucene.core,9.1.0", "com.ditrix.edt.mcp.server,1.0.0"]))
+                self.assertEqual((0, "clean", []), (run.code, run.result, run.lines), "the build itself is not what EDT is made of")
             with self.subTest("there is no kept observation and no build of the base"):
                 run = stand.scan(build(), None, "--saved-base", str(stand.root / "none.json"), "--base-name", "b0")
                 self.assertEqual((3, "incomplete", ["not_checked: baseline-missing"]), (run.code, run.result, run.lines))

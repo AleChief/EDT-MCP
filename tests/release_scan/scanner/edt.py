@@ -24,6 +24,7 @@ from scanner.canon import digest
 
 WIN = platform.system() == "Windows"
 PORT = 18765
+BUILD = "com.ditrix.edt.mcp.server"  # the bundles of a build: this one and those whose names go on from it after a dot
 # The tools of the golden contract of the e2e suite: tests/e2e/tools_list.golden.json is listed with the same two off.
 PROFILE = "eclipse.preferences.version=1\nmcpDisabledTools=git,ask_workmate\nmcpToolPrefsMigration=15\n"
 # Same as in 1cedt.ini: without these options the EDT index is not built. Needed only if EDT is built on top of plain Eclipse.
@@ -56,10 +57,12 @@ def build_of(home: Path) -> str:
 
 
 def bundles_of(home: Path) -> str:
-    """A digest of everything the EDT is made of. Two installs of one EDT version may differ: p2 picks third-party bundles anew each time."""
+    """A digest of everything the EDT is made of beside the build under test: the name and the version of every other
+    bundle. Two installs of one EDT version may differ: p2 picks third-party bundles anew each time. The bundles of
+    the build are left out, so that an EDT and its copies with one build or another are made of the same."""
     listed = home / "configuration" / "org.eclipse.equinox.simpleconfigurator" / "bundles.info"
     names = [",".join(line.split(",")[:2]) for line in listed.read_text(encoding="utf-8", errors="replace").splitlines() if not line.startswith("#")] if listed.is_file() else []
-    return digest(sorted(names))
+    return digest(sorted(name for name in names if name.split(",")[0] != BUILD and not name.startswith(BUILD + ".")))
 
 
 def java_of(java: Path | None) -> str:

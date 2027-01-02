@@ -2,7 +2,8 @@
 """A stand-in for the launcher of 1C:EDT, for the tests of the release scan. It is started by the code of the scan as
 the real one is, in one of three ways:
 
-    the p2 director   copies scenario.json from the p2 folder of the build into the copy of EDT being installed
+    the p2 director   copies scenario.json from the p2 folder of the build into the copy of EDT being installed, and
+                      lists the bundles the scenario names under "bundles" ("name,version") in its bundles.info
     -initialize       ends at once, with the code the scenario names under "warmup": a code for every such start, or
                       a list with one for the first, the second and so on; 0 when it names none
     a start           serves /health and the MCP endpoint on EDT_MCP_PORT and answers as the scenario says
@@ -189,8 +190,13 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 def install(args):
-    site = urllib.parse.urlparse(value(args, "-repository").split(",")[0])
-    shutil.copy(Path(urllib.request.url2pathname(site.path)) / "scenario.json", Path(value(args, "-destination")) / "scenario.json")
+    site, home = urllib.parse.urlparse(value(args, "-repository").split(",")[0]), Path(value(args, "-destination"))
+    shutil.copy(Path(urllib.request.url2pathname(site.path)) / "scenario.json", home / "scenario.json")
+    bundles = json.loads((home / "scenario.json").read_text(encoding="utf-8")).get("bundles")
+    if bundles is not None:
+        listed = home / "configuration" / "org.eclipse.equinox.simpleconfigurator" / "bundles.info"
+        listed.parent.mkdir(parents=True, exist_ok=True)
+        listed.write_text("#version=1\n" + "".join(f"{bundle},plugins/a.jar,4,false\n" for bundle in bundles), encoding="utf-8")
     return 0
 
 
