@@ -33,7 +33,7 @@ from typing import NoReturn
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or newer is required.")
 
-from scanner import catalogue, collect, compare, contract, publish, record, release
+from scanner import catalogue, collect, compare, contract, disk, publish, record, release
 from scanner.edt import NoLauncher, bundles_of
 from scanner.limits import Limits
 
@@ -341,8 +341,9 @@ class Scan:
         if seen.observation is None:
             self.unreached("head", seen)
             return False
+        kept = json.dumps(collect.kept(seen.observation, self.made(), self.args.head_name), separators=(",", ":"), sort_keys=True)
         self.args.record.parent.mkdir(parents=True, exist_ok=True)
-        self.args.record.write_text(json.dumps(collect.kept(seen.observation, self.made(), self.args.head_name), separators=(",", ":"), sort_keys=True), encoding="utf-8")
+        disk.replace(self.args.record, kept.encode("utf-8"))  # whole or not at all: a scan that is cut short keeps nothing
         return True
 
     def base(self) -> object:

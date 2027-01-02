@@ -24,6 +24,15 @@ def folder(path: Path) -> tuple | None:
     return found.st_dev, found.st_ino
 
 
+def link(path: Path) -> bool:
+    """Whether a link stands here, whatever it leads to: a symbolic link or a junction."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == JUNCTION
+
+
 def put(path: Path, data: bytes) -> None:
     """Writes a file anew. What stood in its place is removed first, and a link as the link it is: what it leads to
     is neither written nor removed."""
@@ -31,3 +40,14 @@ def put(path: Path, data: bytes) -> None:
         os.unlink(path)
     with open(path, "xb") as out:  # not through a link either: this fails on whatever came to stand there since
         out.write(data)
+
+
+def replace(path: Path, data: bytes) -> None:
+    """Puts a file in the place of the one before it at once: a reader never finds a part of it. The file is written
+    beside its place, as put() writes, and then takes it. A link that stands in the place is removed first, as the
+    link it is: a file does not take the place of a link to a folder on every system."""
+    draft = path.with_name(path.name + ".part")
+    put(draft, data)
+    if link(path):
+        os.unlink(path)
+    os.replace(draft, path)

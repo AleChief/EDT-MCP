@@ -12,7 +12,6 @@ the file. The file is a function of what was observed and of the names the run w
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,9 +127,7 @@ def text(document: dict, known: Known = Known()) -> str:
 def write(file: Path, said: str) -> None:
     """Puts the file in the place of the one before it at once: a reader never finds a part of it."""
     file.parent.mkdir(parents=True, exist_ok=True)
-    draft = file.with_name(file.name + ".part")
-    disk.put(draft, said.encode("utf-8"))  # as it is said: no line end is rewritten; not through a link either
-    os.replace(draft, file)
+    disk.replace(file, said.encode("utf-8"))  # as it is said: no line end is rewritten; not through a link either
 
 
 def read(file: Path, run: object = None) -> dict | None:

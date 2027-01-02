@@ -1,12 +1,14 @@
 """What a scan makes on disk it makes in the place it names, never behind a link that stands there: what it keeps of
-an attempt for the person at the machine, the draft of its result, a build it unpacks, a release it downloads and a
-settings file of its copy of EDT. The folder of the attempts has tests of its own, in test_the_box_and_the_port.
+an attempt for the person at the machine, its result and the observation it keeps of a build, each with its draft, a
+build it unpacks, a release it downloads and a settings file of its copy of EDT. The folder of the attempts has tests
+of its own, in test_the_box_and_the_port.
 
 A link leads to a folder, to a file or to nothing. Where a system lets only a link to a folder be made, the rows of a
 link to a file are skipped."""
 
 import hashlib
 import io
+import json
 import os
 import tempfile
 import time
@@ -19,6 +21,7 @@ import scan
 from scanner import catalogue, collect, publish, release
 from scanner.edt import NoServer
 from stand import LIMITS, PROBES, Stand, link, linked
+from test_confirmation import seen
 
 THEIRS = "not of this scan"
 FOLDERS = ("a folder", "nothing")  # what a link in the place of a folder leads to
@@ -88,16 +91,30 @@ class NoLinkIsFollowed(unittest.TestCase):
                     self.assertFalse(os.path.lexists(stand.box), "the folder of the attempt is left")
                     self.assertEqual(before, state(behind), PUT)
 
-    def test_the_draft_of_the_result(self):
-        for kind in FILES:
-            with self.subTest(f"a link to {kind}"), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder).resolve()
-                out = root / "result.yml"
-                behind, before = self.behind(root, root / "result.yml.part", kind)
-                made = scan.Scan(scan.parsed(["--head", "head-p2", "--base", "base-p2", "--out", str(out), "--cache", str(root / "cache")]), LIMITS, time.monotonic)
-                made.write("incomplete")
-                self.assertEqual((False, "incomplete"), (linked(out), (publish.read(out) or {}).get("scan", {}).get("result")), "the result is a file in its own place")
-                self.assertEqual((False, before), (os.path.lexists(root / "result.yml.part"), state(behind)), PUT)
+    def test_the_result_and_its_draft(self):
+        for name in ("result.yml", "result.yml.part"):
+            for kind in FILES:
+                with self.subTest(f"a link to {kind} in the place of {name}"), tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder).resolve()
+                    out = root / "result.yml"
+                    behind, before = self.behind(root, root / name, kind)
+                    made = scan.Scan(scan.parsed(["--head", "head-p2", "--base", "base-p2", "--out", str(out), "--cache", str(root / "cache")]), LIMITS, time.monotonic)
+                    made.write("incomplete")
+                    self.assertEqual((False, "incomplete"), (linked(out), (publish.read(out) or {}).get("scan", {}).get("result")), "the result is a file in its own place")
+                    self.assertEqual((False, before), (os.path.lexists(root / "result.yml.part"), state(behind)), PUT)
+
+    def test_the_observation_that_is_kept_and_its_draft(self):
+        for name in ("kept.json", "kept.json.part"):
+            for kind in FILES:
+                with self.subTest(f"a link to {kind} in the place of {name}"), tempfile.TemporaryDirectory() as folder, \
+                        unittest.mock.patch.object(scan.Scan, "observe", lambda self, side: scan.Seen(seen())), unittest.mock.patch.object(scan.Scan, "made", lambda self: {}):
+                    root = Path(folder).resolve()
+                    kept = root / "kept.json"
+                    behind, before = self.behind(root, root / name, kind)
+                    made = scan.Scan(scan.parsed(["--head", "head-p2", "--record", str(kept), "--head-name", "c0ffee", "--cache", str(root / "cache")]), LIMITS, time.monotonic)
+                    self.assertTrue(made.record())
+                    self.assertEqual((False, "c0ffee"), (linked(kept), json.loads(kept.read_text(encoding="utf-8"))["revision"]), "what is kept is a file in its own place")
+                    self.assertEqual((False, before), (os.path.lexists(root / "kept.json.part"), state(behind)), PUT)
 
     def test_a_build_unpacked_in_the_cache(self):
         for kind in FOLDERS:
