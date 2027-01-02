@@ -148,6 +148,28 @@ class Confirmation(unittest.TestCase):
         self.assertEqual(["not_checked: not-confirmed base schema-not-supported alpha alpha.count"], told(BASE, HEAD, scan.Seen(odd), scan.Seen(seen(2))))
         self.assertEqual(["not_checked: not-confirmed head schema-not-supported alpha alpha.count"], told(BASE, HEAD, scan.Seen(seen(1)), scan.Seen(odd)))
 
+    def test_the_build_is_not_looked_at_again_when_the_base_alone_says_it(self):
+        # (the base, the build, the base observed again, whether that settles every candidate, the rows without a second look at the build)
+        for name, base, head, again, settled, expected in (
+                ("the base differs from itself", BASE, HEAD, seen(7), True, ["not_checked: unstable-on-base alpha alpha.count"]),
+                ("the base is the same as itself", BASE, HEAD, seen(1), False, None),
+                ("the server of the base was not ready the second time", BASE, HEAD, without(seen(1), "alpha.count"), True,
+                 ["not_checked: not-confirmed base server-not-ready alpha alpha.count"]),
+                ("the base differs from itself in one place of two", BASE, seen(2, wrote=True), seen(7), False, None),
+                ("the base differs from itself in both places", BASE, seen(2, wrote=True), seen(7, wrote=True), True,
+                 ["not_checked: unstable-on-base $files $files", "not_checked: unstable-on-base alpha alpha.count"]),
+                ("the base logs one of the two errors of the build", seen(), seen(logged=("X", "Y")), seen(logged=("X",)), False, None),
+                ("the base logs both errors of the build", seen(), seen(logged=("X", "Y")), seen(logged=("Y", "X")), True,
+                 ["not_checked: unstable-on-base $log $log", "not_checked: unstable-on-base $log $log"])):
+            with self.subTest(name):
+                rows, _ = scan.differences(base, head, PLANNED)
+                self.assertEqual(settled, scan.settled(rows, base, scan.Seen(again)))
+                if settled:
+                    self.assertEqual(expected, lines(scan.confirmed(rows, base, head, scan.Seen(again), None)))
+        rows, _ = scan.differences(BASE, HEAD, PLANNED)
+        self.assertTrue(scan.settled(rows, BASE, NONE), "no second observation of the base: nothing is confirmed whatever the build shows")
+        self.assertEqual(["not_checked: not-confirmed base no-answer alpha alpha.count"], lines(scan.confirmed(rows, BASE, HEAD, NONE, None)))
+
     def test_a_probe_that_answers_as_the_base_is_never_looked_at_again(self):
         # beta is the same in the base and in the build: whatever it answers later, it has no row.
         for base in (seen(1), seen(1, beta="other"), None):
@@ -204,6 +226,11 @@ class ConfirmationInAScan(unittest.TestCase):
                 run = stand.scan(build({"calls": {"alpha": answer({"n": 2})}}), build(), "--saved-base", str(kept), "--base-name", "b0")
                 self.assertEqual((3, "incomplete", ["not_checked: not-repeated alpha alpha.count"]), (run.code, run.result, run.lines))
                 self.assertEqual((1, 2), (len(run.journal("base", "start")), len(run.journal("head", "start"))))
+            with self.subTest("the base differs from itself: the build is not looked at again"):
+                run = stand.scan(build(calls={"alpha": answer({"n": 2})}), build({}, {"calls": {"alpha": answer({"n": 7})}}))
+                self.assertEqual((3, "incomplete", ["not_checked: unstable-on-base alpha alpha.count"]), (run.code, run.result, run.lines))
+                self.assertEqual((2, 1, 3), (len(run.journal("base", "start")), len(run.journal("head", "start")), run.document["scan"]["attempts"]),
+                                 "the base, the build, the base again: whatever the build shows then, the difference is not confirmed")
             with self.subTest("the server of the build goes down on the same probe twice"):
                 down = {"calls": {"beta": {"does": "drop"}}}
                 run = stand.scan(build(down, down), build(), "--saved-base", str(kept), "--base-name", "b0")

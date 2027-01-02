@@ -1,15 +1,18 @@
 """What one attempt does, in what order, and what ends a scan at once: a stop of the scan itself is not a failure of a
 build and is not tried again."""
 
+import contextlib
 import dataclasses
+import io
 import json
+import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
 import observe
 import scan
-from scanner import catalogue, compare
+from scanner import catalogue, collect, compare
 from scanner.e2e import harness
 from stand import LIMITS, Stand, answer, build, needs_launcher, tool
 from test_the_gate import Gate
@@ -123,6 +126,66 @@ class AnAttemptAndItsStops(unittest.TestCase):
             self.assertEqual(["list_projects", "beta"], called[again:again + 2], "after the projects were read ready")
             self.assertEqual({"probes": 3, "data": 1, "outcome_only": 1, "unobserved": 0, "not_offered": 0, "not_compared": 1}, run.coverage)
 
+
+
+class Clock:
+    """The time of a test: it passes when the test says so."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class WhatIsLeftOfTheBudget(unittest.TestCase):
+    """An attempt of a scan whose three steps take the time the test gives them: the installation of the plugin, the
+    start that warms EDT up, and the attempt itself."""
+
+    def attempt(self, budget: float, install: float, warm: float, longest: float = 0, times: int = 1) -> tuple:
+        """(the attempts as they ended or the code that stopped the scan, what each step was told is left, the scan)"""
+        clock, given = Clock(), []
+
+        def installed(home: Path, site: Path, dest: Path, *more: object) -> Path:
+            clock.now += install
+            return dest
+
+        def warmed(home: Path, java: object, planned: list, limits: object, left: float, place: object) -> None:
+            given.append(("warm-up", left))
+            clock.now += warm
+
+        def attempted(home: Path, java: object, probes: Path, planned: list, limits: object, left: float, *more: object) -> collect.Attempt:
+            given.append(("attempt", left))
+            clock.now += 100
+            return collect.Attempt("complete", observation={})
+
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.object(scan.release, "plugin", return_value=(Path(folder), "")), unittest.mock.patch.object(scan.release, "with_plugin", installed), \
+                unittest.mock.patch.object(scan.collect, "warm_up", warmed), unittest.mock.patch.object(scan.collect, "attempt", attempted):
+            args = scan.parsed(["--head", "head-p2", "--base", "base-p2", "--out", str(Path(folder) / "result.json"), "--cache", str(Path(folder) / "cache")])
+            made = scan.Scan(args, dataclasses.replace(LIMITS, budget=budget), clock)
+            made.edt, made.longest = Path(folder), longest
+            try:
+                ended = [made.attempt(made.sides["head"], None).status for _ in range(times)]
+            except scan.Stopped as stopped:
+                ended = str(stopped)
+        return ended, given, made
+
+    def test_what_is_left_is_counted_again_after_the_plugin_is_installed_and_edt_is_warm(self):
+        ended, given, made = self.attempt(budget=1200, install=300, warm=200, times=2)
+        self.assertEqual(["complete", "complete"], ended)
+        self.assertEqual([("warm-up", 900), ("attempt", 700), ("attempt", 600)], given, "each step is told what is left when it begins")
+        self.assertEqual((300, 2), (made.longest, made.attempts), "the start that warms EDT up is of the first attempt; the installation is of none")
+
+    def test_an_attempt_is_not_begun_with_what_the_steps_before_it_left(self):
+        for name, install, warm, steps in (
+                ("the installation took what was left", 900, 0, []),
+                ("the start that warms EDT up took what was left", 0, 900, ["warm-up"]),
+                ("both left enough", 400, 400, ["warm-up", "attempt"])):
+            with self.subTest(name):
+                ended, given, _ = self.attempt(budget=1000, install=install, warm=warm, longest=100)
+                self.assertEqual((["complete"] if "attempt" in steps else "time-budget", steps), (ended, [step for step, _ in given]))
+        self.assertEqual(("time-budget", []), self.attempt(budget=0, install=0, warm=0)[:2])
 
 
 def told(structured: object = None, text: str = "ok") -> object:

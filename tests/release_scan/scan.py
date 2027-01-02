@@ -110,7 +110,7 @@ def outcome(seen: dict, place: str) -> object:
     return None if made is None or made["outcome"] == record.NOT_OFFERED else made["outcome"]
 
 
-def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen, signature: str = "") -> object:
+def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: object, signature: str = "") -> object:
     """For a place whose difference between `base` and `head` is to be confirmed by a second observation of each: the
     row that says why it is not, by the first line that fits, or None when it is.
 
@@ -119,15 +119,31 @@ def unconfirmed(place: str, base: dict, head: dict, again: Seen, repeat: Seen, s
         the build differs from itself                       not-repeated
 
     The same place in two observations means the same digest there, so a confirmed difference is the very same one.
-    With a `signature` the place is that one error of $log: the build logged it both times and the base never."""
+    With a `signature` the place is that one error of $log: the build logged it both times and the base never.
+    `repeat` is None when the build was not observed again because the base alone settled every place (`settled`)."""
     for side, seen in (("base", again), ("head", repeat)):
-        if seen.observation is None:
-            return {"code": "not-confirmed", "side": side, "reason": seen.reason}
-        if mark(seen.observation, place, signature) is None:
-            return {"code": "not-confirmed", "side": side, "reason": collect.unrecorded(seen.observation, place)}
+        if seen is None:
+            continue
+        if seen.observation is None:  # type: ignore[attr-defined]
+            return {"code": "not-confirmed", "side": side, "reason": seen.reason}  # type: ignore[attr-defined]
+        if mark(seen.observation, place, signature) is None:  # type: ignore[attr-defined]
+            return {"code": "not-confirmed", "side": side, "reason": collect.unrecorded(seen.observation, place)}  # type: ignore[attr-defined]
     if mark(base, place, signature) != mark(again.observation, place, signature):
         return {"code": "unstable-on-base"}
-    return {"code": "not-repeated"} if mark(head, place, signature) != mark(repeat.observation, place, signature) else None
+    return {"code": "not-repeated"} if repeat is None or mark(head, place, signature) != mark(repeat.observation, place, signature) else None  # type: ignore[attr-defined]
+
+
+def units(rows: dict) -> list:
+    """What is confirmed one by one: (place, signature) of every row that says the new build broke or lost something.
+    The signature is empty but for an error the build logged, which is a place of its own."""
+    return sorted({(row["id"], row.get("signature", "")) for name in ("broken", "lost_fields") for row in rows[name]})
+
+
+def settled(rows: dict, base: dict, again: Seen) -> bool:
+    """Whether the second observation of the base alone says of every place to confirm that it is not confirmed: the
+    base has none, has no record there, or differs from itself. The build is not observed again then: whatever it
+    would show changes no row, and an attempt is not spent on it."""
+    return all(unconfirmed(place, base, base, again, None, signature) != {"code": "not-repeated"} for place, signature in units(rows))
 
 
 def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
@@ -141,15 +157,15 @@ def unconfirmed_failure(place: str, base: dict, again: Seen) -> object:
     return {"code": "unstable-on-base"} if outcome(base, place) != outcome(again.observation, place) else None
 
 
-def confirmed(rows: dict, base: dict, head: dict, again: Seen, repeat: Seen) -> dict:
+def confirmed(rows: dict, base: dict, head: dict, again: Seen, repeat: object) -> dict:
     """The rows of a comparison once its candidates were observed again: a candidate that is not confirmed has one row
     under not_checked in place of its rows under broken and lost_fields. No other row is touched.
 
     An error the build logged is a candidate of its own, by its signature: one that came once does not take away
     another that came both times."""
-    rows = {name: list(found) for name, found in rows.items()}
     found = [row for name in ("broken", "lost_fields") for row in rows[name]]
-    for place, signature in sorted({(row["id"], row.get("signature", "")) for row in found}):
+    todo, rows = units(rows), {name: list(found) for name, found in rows.items()}
+    for place, signature in todo:
         row = unconfirmed(place, base, head, again, repeat, signature)
         if row is not None:
             tool = next(one["tool"] for one in found if one["id"] == place)
@@ -228,15 +244,18 @@ class Scan:
         return left
 
     def attempt(self, side: Side, anchor: object) -> collect.Attempt:
-        left = self.left()
+        """One attempt of a side. Each of its steps is told what is left of the budget when it begins, and none is
+        begun with too little: the installation of the plugin, the start that warms EDT up, the attempt itself."""
         if side.home is None:
             site, _ = release.plugin(side.build, self.cache)  # type: ignore[arg-type]
-            side.home = release.with_plugin(self.edt, site, self.cache / f"run-{side.name}", self.java, time.monotonic() + left, self.limits)
+            side.home = release.with_plugin(self.edt, site, self.cache / f"run-{side.name}", self.java, time.monotonic() + self.left(), self.limits)
+        left = self.left()
         self.attempts += 1
         began = self.clock()  # type: ignore[operator]
         seen = None if side.warm else collect.warm_up(side.home, self.java, self.planned, self.limits, left, self.place)
         if seen is None:
-            side.warm = True
+            if not side.warm:
+                side.warm, left = True, self.left()
             evidence = self.args.evidence / f"{self.attempts}-{side.name}" if self.args.evidence else None
             seen = collect.attempt(side.home, self.java, self.args.probes, self.planned, self.limits, left, anchor, evidence, self.place)  # type: ignore[arg-type]
         took = self.clock() - began  # type: ignore[operator]
@@ -342,7 +361,7 @@ class Scan:
         rows, self.coverage = differences(base, head.observation, self.planned)  # type: ignore[arg-type]
         if candidates(rows):
             again = self.again()
-            repeat = self.again("head", base["tools"]) if again.observation is not None else Seen()  # type: ignore[index]
+            repeat = None if settled(rows, base, again) else self.again("head", base["tools"])  # type: ignore[arg-type, index]
             rows = confirmed(rows, base, head.observation, again, repeat)  # type: ignore[arg-type]
         for name in LISTS:
             self.rows[name] += rows[name]
