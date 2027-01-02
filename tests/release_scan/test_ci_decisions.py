@@ -1,12 +1,14 @@
 """What the two ends of a scan in a workflow make of a result: ci.py begin before anything is set up, ci.py finish
 last. The result a job shows is the one its own scan finished; any other file is `incomplete`. finish never fails a
-job and warns for every result that is not `clean` or `recorded`."""
+job and warns for every result that is not `clean` or `recorded`. The numbers a workflow gives the scan fit: its
+budget ends before its step does."""
 
 from __future__ import annotations
 
 import contextlib
 import io
 import os
+import re
 import tempfile
 import unittest
 import unittest.mock
@@ -15,7 +17,9 @@ from pathlib import Path
 import ci
 import scan
 from scanner import catalogue, publish
+from scanner.limits import Limits
 from test_result_file import CATALOGUE, CLEAN, FILE, LISTED
+from test_workflows import GATE, MANUAL, job, steps
 
 NAMES = ["--head-name", "4ead", "--base-name", "b0b0", "--built", "3e63e"]
 EMPTY = dict.fromkeys(publish.LISTS, [])
@@ -133,6 +137,22 @@ class CiDecisions(unittest.TestCase):
                              [line.split(" This is not")[0] for line in summary.splitlines() if line.startswith("- ")])
         with self.subTest("a run that is named by what is no name of a run"), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.ci("begin", run="1\ncomplete: true")
+
+    def test_the_numbers_a_workflow_gives_the_scan(self):
+        """The budget of the scan ends before its step is stopped, and the step before its job is: the result is
+        written by the scan, and the steps that show it still run."""
+        self.assertEqual(4200, Limits().budget)
+        for name in (GATE, MANUAL):
+            with self.subTest(name):
+                found = steps(name)
+                scanning = next(step for step in found if "scan.py" in step)
+                budget = [int(given) for given in re.findall(r"--budget (\d+)", scanning)]
+                self.assertEqual(1, len(budget), "the step names its budget")
+                limited = {step: int(re.search(r"(?m)^        timeout-minutes: (\d+)$", step)[1]) for step in found if "timeout-minutes" in step}  # type: ignore[index]
+                whole = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", job(name))[1])  # type: ignore[index]
+                self.assertLess(budget[0] / 60 + 5, limited[scanning], "the scan ends by itself, with a result, before its step is stopped")
+                self.assertLessEqual(sum(limited.values()) + 10, whole, "the step is stopped before the job is: the steps after it still run")
+        self.assertIn("--budget 4200", job(GATE), "a pull request gets the budget the limits are made for")
 
 
 if __name__ == "__main__":

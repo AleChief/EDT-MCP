@@ -172,3 +172,29 @@ jobs:
           name: pmd-report
           path: tools/arch-check/target/pmd.xml
           if-no-files-found: ignore
+
+  # The release scan's own tests (tests/release_scan/README.md): the comparison, the result file and the workflow
+  # contracts, against a stand-in for the EDT launcher. No EDT, no build of the plugin, a few minutes.
+  # A job of its own, and deliberately one that cannot fail: the scan is advisory, so a scanner that fails its
+  # own tests is a warning here and an `incomplete` result of the scan job of E2E 2026.2, never a red Build.
+  # What gates a pull request about the scan is one check among the E2E runner contract tests above: that every
+  # caller of the e2e gate can start (tests/e2e/runner_tests/test_release_scan_callers.py).
+  release-scan-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Release scan tests
+        id: tests
+        continue-on-error: true
+        run: python3 -m unittest discover -s tests/release_scan -p "test_*.py" -v
+
+      - name: Tell about failed tests
+        if: steps.tests.outcome != 'success'
+        run: echo "::warning title=Release scan::the tests of the scanner failed - see the step above; the scan of this commit is incomplete"
