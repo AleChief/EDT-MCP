@@ -8,13 +8,24 @@ from pathlib import Path
 
 import observe
 import scan
-from scanner import compare
+from scanner import catalogue, compare
 from scanner.e2e import harness
 from stand import LIMITS, Stand, answer, build, needs_launcher, tool
+from test_the_gate import Gate
 
 SERVICE = {"get_project_errors", "import_configuration_from_xml", "list_projects", "get_problem_summary"}
 PROBED = ["alpha", "beta", "gamma"]
-EARLY = "**Scan incomplete:** the workspace build has not finished"
+EARLY = "**Scan incomplete:** the workspace build that indexes changed BSL modules has not finished, so references to Catalog.Goods may be missing."
+# What a server that is ready says in the words the list of observe.UNREADY once had.
+CALM = (
+    "Workmate services are not ready on this host",
+    "The switch was refused as 'Project is building'. Retry when the build ends.",
+    "**Scan incomplete:** EDT does not check this project, so BSL references to Catalog.Goods may be missing.",
+    "A section that begins with `**Scan incomplete:**` says the scan was cut short.",
+    "Please wait for the export, then retry the read.",
+    "Nothing of the answer is not ready-made.",
+)
+PROJECTS = {"structuredContent": {"projects": [{"name": name, "state": "ready"} for name in observe.FIXTURE]}, "content": [{"type": "text", "text": "2 projects"}], "isError": False}
 ALPHA = "alpha alpha.count"
 OTHER = build(calls={"alpha": answer({"n": 2})})  # a build that answers one probe otherwise
 # (what stops the scan, the build, the limits, the row, the exit code, the tools called before it stopped)
@@ -93,19 +104,45 @@ class AnAttemptAndItsStops(unittest.TestCase):
             self.assertEqual(["list_projects", "beta"], called[again:again + 2], "after the projects were read ready")
             self.assertEqual({"probes": 3, "data": 1, "outcome_only": 1, "unobserved": 0, "not_offered": 0, "not_compared": 1}, run.coverage)
 
+
+
+def told(structured: object = None, text: str = "ok") -> object:
+    """An answer as the harness gives it to the observer."""
+    return harness.Result({"result": answer(structured, text)["result"]})
+
+
+class AServerThatIsNotReady(unittest.TestCase):
     def test_the_words_of_a_server_that_is_not_ready_are_in_its_sources(self):
+        self.assertGreater(len(observe.UNREADY), 8)
         for said, source in observe.UNREADY:
             with self.subTest(said):
-                self.assertIn(said, (Path(harness.SERVER_SOURCES) / source).read_text(encoding="utf-8"))
-        result = harness.Result({"result": answer(text="x")["result"]})
-        self.assertFalse(observe.early(result))
-        self.assertFalse(observe.early(None))
-        for said, _ in observe.UNREADY:
+                self.assertIn('"' + said, (Path(harness.SERVER_SOURCES) / source).read_text(encoding="utf-8"), "the words a string of that source begins with")
+                self.assertGreaterEqual(len(said.split()), 3, "a phrase: a word or two of it a ready server says as well")
+                self.assertTrue(observe.early("alpha", told(text=f"Note. {said}more")))
+                self.assertTrue(observe.early("alpha", told({"rows": [{"note": f"{said}more"}]})))
+                self.assertFalse(observe.early(observe.GUIDE, told(text=f"Note. {said}more")), "a guide quotes the server: that is not the server saying so")
+        self.assertFalse(observe.early("alpha", told(text="x")))
+        self.assertFalse(observe.early("alpha", None))
+        for said in CALM:
             with self.subTest(said):
-                self.assertTrue(observe.early(harness.Result({"result": answer(text=f"Note. {said} more")["result"]})))
-                self.assertTrue(observe.early(harness.Result({"result": answer({"note": said})["result"]})))
-        quoted = "A section that begins with `**Scan incomplete:**` says the scan was cut short."
-        self.assertFalse(observe.early(harness.Result({"result": answer(text=quoted)["result"]})), "a guide that quotes the label is not the server saying so")
+                self.assertFalse(observe.early("alpha", told(text=said)))
+                self.assertFalse(observe.early("alpha", told({"note": said})))
+        self.assertFalse(observe.early("alpha", told({observe.UNREADY[0][0]: 1})), "a key is not what the server says")
+
+    def test_a_probe_is_asked_once_more_and_a_guide_is_not(self):
+        tools = [tool("alpha"), tool(observe.GUIDE), tool("list_projects")]
+        with Gate(tools=tools) as gate, unittest.mock.patch.object(observe, "harness", gate.harness):
+            gate.observer.limits = dataclasses.replace(gate.observer.limits, ready=0, pause=0)
+            gate.server.says = {"list_projects": PROJECTS, "alpha": answer(text=EARLY)["result"], observe.GUIDE: answer(text=EARLY)["result"]}
+            for name, asked in (("alpha", 2), (observe.GUIDE, 1)):
+                with self.subTest(name):
+                    gate.server.got.clear()
+                    gate.observer.observe(catalogue.check({"probes": [{"id": name, "tool": name, "args": {}}]})[0])
+                    fact = gate.told()[-1]
+                    self.assertEqual([("tools/call", name), ("tools/call", "list_projects"), ("tools/call", name)] if asked == 2 else [("tools/call", name)],
+                                     [got for got in gate.server.got if got[0] == "tools/call"])
+                    self.assertEqual(("probe", name, asked == 2), (fact["kind"], fact["id"], fact.get("unready", False)))
+                    self.assertEqual(asked == 1, fact.get("record", {}).get("outcome") == "answer")
 
 
 if __name__ == "__main__":

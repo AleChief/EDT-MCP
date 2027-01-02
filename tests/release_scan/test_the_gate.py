@@ -87,7 +87,7 @@ class Server(http.server.ThreadingHTTPServer):
 
     def __init__(self, tools: list):
         super().__init__(("127.0.0.1", 0), Handler)
-        self.tools, self.got = tools, []
+        self.tools, self.got, self.says = tools, [], {}  # `says` is the result of a call of a tool, when it is not a plain answer
         threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True).start()
 
 
@@ -101,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         params = message.get("params")
         self.server.got.append((message["method"], params.get("name") if isinstance(params, dict) else None))
-        result = {"tools": self.server.tools} if message["method"] == "tools/list" else answer()
+        result = {"tools": self.server.tools} if message["method"] == "tools/list" else self.server.says.get(self.server.got[-1][1], answer())
         data = json.dumps({"jsonrpc": "2.0", "id": message.get("id"), "result": result}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

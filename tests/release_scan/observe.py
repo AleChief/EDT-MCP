@@ -22,7 +22,7 @@ change. The calls the harness makes on its own pass the same gate.
 
 An answer in which the server itself says that the workspace was not ready is no observation: the probe is asked once
 more when both projects read ready, and the second answer is the one recorded. When that one says the same, the probe
-has no record in this attempt.
+has no record in this attempt. The guide to the tools is recorded as it answers: it quotes what the tools say.
 """
 
 from __future__ import annotations
@@ -47,27 +47,45 @@ FOUND = re.compile(r"\*\*Found:\*\* (\d+)")  # how get_project_errors begins: th
 # Tools that also write, by the argument that makes them read. harness.is_read_only_call() knows the model writers.
 MIXED = {"template_content": ("method", ("read", "help")), "project_checks": ("action", ("list", "profiles"))}
 FIXTURE_IMPORT = "import_configuration_from_xml"  # the one write, into the workspace of the attempt
-# What the server says in an answer it gives before the workspace is ready, and the source that words it. A label of
-# Markdown that a guide quotes stands in backticks and is not the server saying so.
+GUIDE = "get_tool_guide"  # its answer is the server about its tools: it quotes what a tool says of a workspace that is not ready
+# What the server says in an answer it gives before the workspace is ready, and the source that words it: each is what
+# a string of that source begins with, to its last space or stop. A word or two of these a ready server says too
+# ("not ready on this host", a refusal quoted as 'Project is building'), and "**Scan incomplete:**" also opens the
+# note about a project whose checks are switched off, which no waiting changes: so none of them is cut shorter.
 UNREADY = (
-    ("**Extension coverage incomplete:**", "tools/metadata/details/MetadataDetailsView.java"),
-    ("**Scan incomplete:**", "utils/MetadataReferenceService.java"),
-    ("Still building (markers may be incomplete)", "tools/problems/ProblemWarnings.java"),
-    ("Project is building", "utils/ProjectStateChecker.java"),
-    ("Please wait and retry", "utils/BslIndexBuild.java"),
-    ("etry once list_projects reports", "utils/MetadataReferenceService.java"),
-    ("not ready", "utils/MetadataReferenceService.java"),
+    ("**Extension coverage incomplete:** ", "tools/metadata/details/MetadataDetailsView.java"),
+    ("**Scan incomplete:** BSL targets for ", "utils/MetadataReferenceService.java"),
+    ("**Scan incomplete:** the BSL code scan for ", "utils/MetadataReferenceService.java"),
+    ("**Scan incomplete:** the workspace build that indexes changed BSL modules has not finished, so ", "utils/MetadataReferenceService.java"),
+    ("**Scan incomplete:** the search scope of project '", "utils/MetadataReferenceService.java"),
+    ("**Scan incomplete:** search-scope project(s) still not ready: ", "utils/MetadataReferenceService.java"),
+    ("Still building (markers may be incomplete): ", "tools/problems/ProblemWarnings.java"),
+    ("Project is building: ", "utils/ProjectStateChecker.java"),
+    ("Please wait and retry.", "utils/BslIndexBuild.java"),
+    ("Xtext editor not ready for content assist (resource still loading). Please retry.", "tools/impl/GetContentAssistTool.java"),
+    ("This template's content could not be read right now (the project model is not ready); ", "tools/metadata/details/MetadataResolution.java"),
+    ("the role's rights model is unavailable (the BM model ", "tools/metadata/details/RoleRightsView.java"),
+    ("The project has no configuration loaded, so '", "utils/ConfigurationRoot.java"),
+    ("' could not be read - its model is not ready. Wait until list_projects shows ", "tools/fileexport/FileExportTargets.java"),
 )
-EARLY = re.compile("|".join(("(?<!`)" if said.startswith("*") else "") + re.escape(said) for said, _ in UNREADY))
 
 
 class Stop(Exception):
     """The attempt cannot go on; the argument is the word that says why."""
 
 
-def early(result: object) -> bool:
-    """Whether the server says in this answer that the workspace was not ready."""
-    return result is not None and bool(EARLY.search(json.dumps(result.raw, ensure_ascii=False)))  # type: ignore[attr-defined]
+def early(tool: str, result: object) -> bool:
+    """Whether the server says in this answer that the workspace was not ready: in a text or in a value of it, at any
+    depth. Never in the answer of the guide."""
+    return tool != GUIDE and result is not None and any(said in text for text in _texts(result.raw) for said, _ in UNREADY)  # type: ignore[attr-defined]
+
+
+def _texts(value: object) -> object:
+    """Every string a JSON value holds as a value."""
+    if isinstance(value, str):
+        yield value
+    for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from _texts(item)
 
 
 def may_call(tool: str, args: dict, entry: object) -> bool:
@@ -193,10 +211,10 @@ class Observer:
             self.tell("probe", id=probe.id, tool=probe.tool, record=record.probe(probe, record.NOT_OFFERED))
             return
         outcome, result = self.ask(probe)
-        if early(result):
+        if early(probe.tool, result):
             self.ready(FIXTURE, probe.id)
             outcome, result = self.ask(probe)
-            if early(result):
+            if early(probe.tool, result):
                 self.tell("probe", id=probe.id, tool=probe.tool, unready=True)
                 return
         self.tell("probe", id=probe.id, tool=probe.tool, record=record.probe(probe, outcome, result))
