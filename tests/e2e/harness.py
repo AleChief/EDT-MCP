@@ -759,12 +759,22 @@ def _not_json(constant):
     raise ValueError("%s is not JSON" % constant)
 
 
+def _finite(number):
+    """A JSON number with a fraction or an exponent as a float. One too large to hold would be read as
+    infinity, which no JSON text can say and no comparison can keep: it is refused like Infinity itself."""
+    value = float(number)
+    if value in (float("inf"), float("-inf")):
+        raise ValueError("a number too large to hold")
+    return value
+
+
 def _strict_answer(text, request_id):
     """The JSON-RPC answer to request `request_id` in a response body, or MalformedAnswer: the body is not
-    JSON (NaN and Infinity are not), carries another id or protocol, or does not hold exactly one of a
-    result and an error, each an object."""
+    JSON (NaN and Infinity are not, and neither is a number too large to hold, such as 1e400), carries
+    another id or protocol, or does not hold exactly one of a result and an error, each an object."""
     try:
-        raw = _parse_response(text, lambda payload: json.loads(payload, parse_constant=_not_json))
+        raw = _parse_response(text, lambda payload: json.loads(payload, parse_constant=_not_json,
+                                                               parse_float=_finite))
     except (ValueError, RecursionError) as error:
         raise MalformedAnswer("the body is not JSON") from error
     if not isinstance(raw, dict) or raw.get("jsonrpc") != "2.0":

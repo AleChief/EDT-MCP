@@ -19,7 +19,7 @@ TOOLS = [{"name": "count", "inputSchema": {"type": "object"}, "outputSchema": CO
 HARNESS = compile((SUITE / "harness.py").read_text(encoding="utf-8"), str(SUITE / "harness.py"), "exec")
 
 # What the server does with a tools/call: a result or an error to put into the envelope, or one of the words below.
-HANG, DROP, NOT_JSON, NAN, ANOTHER_ID, NOT_OFFERED = "hang", "drop", "not-json", "nan", "another-id", "not-offered"
+HANG, DROP, NOT_JSON, NAN, OVERFLOW, ANOTHER_ID, NOT_OFFERED = "hang", "drop", "not-json", "nan", "overflow", "another-id", "not-offered"
 TWO = answer({"n": 2}, text("Two"))
 THREE = answer({"n": 3}, text("Three"))
 NO = refusal("No such project")
@@ -66,9 +66,9 @@ def body(does: object, request: int) -> str:
     """The response the server gives to request number `request`."""
     if does == NOT_JSON:
         return "<html>Bad gateway</html>"
-    said = {ANOTHER_ID: TWO, NAN: answer({"n": "nan"})}.get(does, does) if isinstance(does, str) else does
+    said = {ANOTHER_ID: TWO, NAN: answer({"n": "nan"}), OVERFLOW: answer({"n": "overflow"})}.get(does, does) if isinstance(does, str) else does
     sent = json.dumps({"jsonrpc": "2.0", "id": request + (does == ANOTHER_ID), **(said if "error" in said else {"result": said})})
-    return sent.replace('"nan"', "NaN") if does == NAN else sent
+    return sent.replace('"nan"', "NaN").replace('"overflow"', "1e400")  # a number Python reads as infinity
 
 
 class Scene:
@@ -139,6 +139,7 @@ CASES = [
       for name, does in OUTCOME.items()),
     Ends("an answer that is not an envelope", TWO,
          (NAN, changed("answer", "malformed")),
+         (OVERFLOW, changed("answer", "malformed")),
          (ANOTHER_ID, changed("answer", "malformed")),
          (NOT_JSON, changed("answer", "malformed"))),
     Ends("two answers that are not envelopes are the same", NOT_JSON,
@@ -191,6 +192,7 @@ class HowACallEnds(unittest.TestCase):
             self.assertEqual({"n": "two"}, scene.call(BROKEN)[1].structured)
             self.assertEqual("answer", scene.call(BROKEN, "plain")[0])  # a tool without a schema breaks none
             self.assertEqual(("malformed", None), scene.call(NAN))
+            self.assertEqual(("malformed", None), scene.call(OVERFLOW, "plain"))
             self.assertEqual(set(OUTCOME) | {"no-answer", "no-connection"}, set(scene.harness.CALL_OUTCOMES))
 
     def test_a_schema_that_cannot_be_checked_is_no_outcome(self):
