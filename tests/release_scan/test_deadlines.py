@@ -14,8 +14,10 @@ from scanner import edt
 from stand import LIMITS, Stand, build, needs_launcher
 
 # A connection may be silent for two seconds and an attempt may write nothing for four: the server below is never
-# silent for that long, and is stopped all the same.
-SHORT = dataclasses.replace(LIMITS, call=2, stall=4, start=4)
+# silent for that long, and is stopped all the same. The base, which is not slow, starts in the time any stand gives.
+SHORT = dataclasses.replace(LIMITS, call=2, stall=4)
+# How long a server that never answers on /health is waited for. The base is given the same, and answers at once.
+NO_START = dataclasses.replace(LIMITS, start=8)
 TRICKLE = {"calls": {"gamma": {"does": "trickle"}}}
 
 
@@ -56,7 +58,7 @@ class Deadlines(unittest.TestCase):
             self.assertEqual((0, "clean", ["not_assessed: retried head no-answer gamma gamma.all"]), (run.code, run.result, run.lines))
         with self.subTest("/health that never ends: the server has not started"), Stand() as stand:
             began = time.monotonic()
-            run = stand.scan(build(start="slow"), build(), limits=SHORT)
+            run = stand.scan(build(start="slow"), build(), limits=NO_START)
             self.assertEqual((1, "problems", ["broken: outcome-changed started server-not-started $start $start", "not_checked: not-reached head server-not-started $start 3 $start"]),
                              (run.code, run.result, run.lines))
             self.assertEqual([], run.called("head"), "no tool is called on a server that did not start")
