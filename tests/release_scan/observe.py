@@ -229,7 +229,8 @@ class Observer:
         harness.on_send(self.gate)
         self.phase("tools")
         harness.initialize()
-        self.listed = {entry["name"]: contract.sealed(entry) for entry in harness.list_tools()}
+        # A tool is kept under its name only when the name has the form of one: what is kept may hold nothing else a server said.
+        self.listed = {contract.name(entry["name"]): contract.sealed(entry) for entry in harness.list_tools()}
         self.tell("tools", tools=self.listed)
         self.phase("own")
         self.own()

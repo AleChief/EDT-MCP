@@ -30,7 +30,7 @@ from scanner.limits import Limits
 ROOT = Path(__file__).resolve().parents[1]
 E2E = ROOT.parent / "e2e"
 BOX = "release-scan-box"
-FORMAT = 2  # of a kept observation
+FORMAT = 3  # of a kept observation
 # The lists of an observation that name the probes it has no record of, and the code that says why.
 UNRECORDED = {"unready": "server-not-ready", "unchecked": "schema-not-supported"}
 # The word for an attempt that ended before its first probe, by the step it ended on.
